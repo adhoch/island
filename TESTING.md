@@ -226,6 +226,28 @@ normalised to -20 LUFS with a narrow loudness range, cut with the picture. Every
 contact sheet next to the mp4. Other flags: `--shots a,b`, `--encode-only`, `--audio-only`, `--at <s>` (preview
 time), `--dev`. About 230 ms a frame on the RTX 4060.
 
+### The hunt and the keeper's mystery
+
+```
+pnpm check:mystery                                             # the story's data and rules, no browser (seconds)
+pnpm build
+pnpm walk:mystery --out <folder>                               # the story played in the running game (about 4 minutes)
+pnpm walk:mystery --out <folder> --smoke                       # only: does it boot with a story state
+```
+
+Both print one `PASS S<n> ...` or `FAIL S<n> ...` line per check and exit non-zero on any FAIL. `check:mystery`
+plays the story through the pure rules (`src/game/rules.ts`) on Easy and Hard, and checks the recipes, the cipher,
+old saves, the touch buttons and the asset paths. `walk:mystery` needs a GPU and a built `dist/` (it serves
+`pnpm preview`); `--out` is required and takes any folder (it writes nothing to `E:`). It stands the player on every
+hide spot and landmark, walks the lighthouse stair, swims to the skerry, then plays the story twice (Easy, Hard) with
+real key presses and clicks, and leaves screenshots and `measurements.json` in the folder.
+
+`__island.ctx.game.state()` returns `{ found, equipped, hidden, bag, difficulty, step, next, done, places, rests,
+beamHeld }`: `hidden` the things still lying about with their positions; `bag` what the player has now (found or made,
+less what was used up); `step` the story steps done and `next` the id of the one waiting (`null` when `done`);
+`places` and `rests` the world positions of the story's landmarks and the rest benches; `beamHeld` whether the
+lighthouse beam is standing still on its bearing. The save is `localStorage['island-hunt-v1']`.
+
 ### Development captures
 
 `pnpm tsx scripts/look.ts --q "spot=village&tod=noon" --name v1` (one URL to one PNG in `E:\shots\island\dev\`),

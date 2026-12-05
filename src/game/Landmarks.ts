@@ -1,0 +1,133 @@
+/**
+ * The places the keeper's log leads to, built once from the building kit: two carved marker stones, the sea chest in
+ * the village's open house, the signal stand on the north cliffs, the shelf with the keeper's book and the lamp dial
+ * in the lighthouse watch room, the captain's driftwood shelter on the skerry, and two benches to rest on.
+ *
+ * Everything is made in the constructor and never again, so the boot-time shader priming covers it, and nothing here
+ * is a light: the dial's glow is an emissive material.
+ */
+import * as THREE from 'three/webgpu';
+import type { Heightfield } from '../world/Heightfield';
+import type { Colliders } from '../world/Colliders';
+import type { Lighthouse } from '../world/Lighthouse';
+import { KitBuilder, box, cylinder, flat, pbr } from '../world/kit';
+import { LIGHTHOUSE } from '../world/layout';
+import { PLACES, RESTS, type V2 } from './story';
+
+const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+
+/** how far the watch-room shelf's middle stands from the tower's axis (the wall is at 1.7 m) */
+const SHELF_RADIUS = 1.52;
+
+export class Landmarks {
+  readonly group = new THREE.Group();
+  /** where the player uses each landmark: by place id (story.ts PLACES) and rest id (RESTS) */
+  readonly points = new Map<string, THREE.Vector3>();
+  private kit = new KitBuilder();
+  private stone = pbr('stone');
+  private wood = pbr('wood');
+  private planks = pbr('planks');
+  private grey = pbr('planks_grey');
+  private iron = pbr('rust');
+  private brass = flat([0.79, 0.64, 0.23], 0.3, 0.9);
+  private dark = flat([0.1, 0.08, 0.06], 0.9);
+  private paper = flat([0.94, 0.89, 0.75], 0.9);
+
+  constructor(private hf: Heightfield, private colliders: Colliders, lighthouse: Lighthouse) {
+    this.group.name = 'landmarks';
+    this.markerStone('stone1', PLACES.stone1.at, 0.5);
+    this.markerStone('stone2', PLACES.stone2.at, -0.9);
+    this.seaChest(PLACES.chest.at);
+    this.signalStand(PLACES.signalStand.at);
+    this.shelter(PLACES.shelter.at);
+    this.bench(RESTS[0].id, RESTS[0].at, 0.4);
+    this.bench(RESTS[1].id, RESTS[1].at, -0.8);
+    this.watchRoom(lighthouse);
+    this.kit.build(this.group);
+  }
+
+  /** the ground, or the deck or floor standing on it */
+  private ground(x: number, z: number) {
+    const terrain = this.hf.height(x, z);
+    return Math.max(terrain, this.colliders.surfaceAt(x, z, terrain + 2.5)?.y ?? -1e9);
+  }
+
+  /** a leaning slab with a dark panel of signs cut into its face */
+  private markerStone(id: string, [x, z]: V2, turn: number) {
+    const y = this.ground(x, z);
+    this.kit.add(this.stone, box(0.75, 1.7, 0.38, V(x, y + 0.75, z), [0.06, turn, 0.04], 1.2));
+    this.kit.add(this.stone, box(1.1, 0.25, 0.7, V(x, y + 0.05, z), [0, turn, 0], 1.2, 0.8));
+    this.kit.add(this.dark, box(0.5, 0.7, 0.02, V(x + Math.sin(turn) * 0.2, y + 1.05, z + Math.cos(turn) * 0.2), [0.06, turn, 0.04]));
+    this.colliders.circle(x, z, 0.5, y - 1, y + 1.7);
+    this.points.set(id, V(x, y, z));
+  }
+
+  private seaChest([x, z]: V2) {
+    const y = this.ground(x, z);
+    this.kit.add(this.planks, box(0.95, 0.5, 0.55, V(x, y + 0.25, z), [0, 0.3, 0], 1));
+    this.kit.add(this.planks, cylinder(0.275, 0.275, 0.95, V(x, y + 0.5, z), [0, 0.3, Math.PI / 2], 10, 1, 0.85));
+    for (const along of [-0.34, 0.34]) this.kit.add(this.iron, box(0.06, 0.56, 0.58, V(x + Math.cos(0.3) * along, y + 0.27, z - Math.sin(0.3) * along), [0, 0.3, 0], 1));
+    this.kit.add(this.brass, box(0.1, 0.12, 0.04, V(x + Math.sin(0.3) * 0.28, y + 0.42, z + Math.cos(0.3) * 0.28), [0, 0.3, 0]));
+    this.colliders.box(x, z, 0.5, 0.3, -0.3, y - 1, y + 0.8);
+    this.points.set('chest', V(x, y, z));
+  }
+
+  /** a stone plinth with an iron post and an empty bracket: the lens rested here */
+  private signalStand([x, z]: V2) {
+    const y = this.ground(x, z);
+    this.kit.add(this.stone, cylinder(0.42, 0.55, 0.9, V(x, y + 0.45, z), [0, 0, 0], 8, 1.2));
+    this.kit.add(this.iron, cylinder(0.035, 0.035, 0.7, V(x, y + 1.25, z), [0, 0, 0], 6));
+    this.kit.add(this.brass, cylinder(0.16, 0.16, 0.04, V(x, y + 1.62, z), [Math.PI / 2, 0, 0], 12));
+    this.colliders.circle(x, z, 0.6, y - 1, y + 1.7);
+    this.points.set('signalStand', V(x, y, z));
+  }
+
+  /** a lean-to of grey driftwood over a sea locker */
+  private shelter([x, z]: V2) {
+    const y = this.ground(x, z);
+    const posts: [number, number, number][] = [[-1.3, -0.9, 1.9], [1.3, -0.9, 1.9], [-1.3, 0.9, 1.2], [1.3, 0.9, 1.2]];
+    for (const [px, pz, height] of posts) {
+      this.kit.add(this.grey, cylinder(0.06, 0.08, height + 0.4, V(x + px, y + height / 2 - 0.2, z + pz), [0, 0, 0], 6, 1, 0.8));
+      this.colliders.circle(x + px, z + pz, 0.1, y - 1, y + height);
+    }
+    this.kit.add(this.grey, box(3, 0.07, 2.2, V(x, y + 1.58, z), [-0.37, 0, 0], 1));
+    this.kit.add(this.planks, box(0.9, 0.45, 0.5, V(x, y + 0.22, z - 0.5), [0, 0, 0], 1));
+    this.kit.add(this.iron, box(0.94, 0.06, 0.54, V(x, y + 0.46, z - 0.5), [0, 0, 0], 1));
+    this.colliders.box(x, z - 0.5, 0.47, 0.27, 0, y - 1, y + 0.6);
+    this.points.set('shelter', V(x, y, z - 0.5));
+  }
+
+  private bench(id: string, [x, z]: V2, turn: number) {
+    const y = this.ground(x, z);
+    this.kit.add(this.planks, box(1.5, 0.06, 0.42, V(x, y + 0.45, z), [0, turn, 0], 1));
+    for (const along of [-0.6, 0.6]) this.kit.add(this.wood, box(0.08, 0.45, 0.38, V(x + Math.cos(turn) * along, y + 0.22, z - Math.sin(turn) * along), [0, turn, 0], 1, 0.8));
+    this.colliders.box(x, z, 0.75, 0.21, -turn, y - 1, y + 0.5);
+    this.points.set(id, V(x, y, z));
+  }
+
+  /**
+   * A shelf on the watch-room wall with the keeper's book on it and the brass lamp dial above. It is wall-mounted and
+   * shallow, so it needs no collider, and it sits on solid floor clear of the gallery door, the hole in the floor and
+   * the top of the stair.
+   */
+  private watchRoom(lighthouse: Lighthouse) {
+    const [cx, cz] = LIGHTHOUSE.p;
+    const y = lighthouse.galleryY;
+    // the floor is solid from the stair's arrival round to the far edge of its hole, with the gallery door in the
+    // middle of that arc: the shelf goes halfway between the door and the hole's far edge, away from the arrival
+    const solidArc = Math.PI * 2 - lighthouse.holeA;
+    const angle = lighthouse.galleryDoorA + solidArc / 4;
+    const ux = Math.cos(angle), uz = Math.sin(angle);
+    // the kit's boxes turn about y so that their own z axis lies along (sin t, cos t): this lays it along the radius
+    const turn = Math.PI / 2 - angle;
+    const x = cx + ux * SHELF_RADIUS, z = cz + uz * SHELF_RADIUS;
+    this.kit.add(this.wood, box(0.7, 0.05, 0.3, V(x, y + 0.82, z), [0, turn, 0], 1));
+    this.kit.add(this.paper, box(0.26, 0.05, 0.2, V(x - uz * 0.16, y + 0.87, z + ux * 0.16), [0, turn + 0.2, 0]));
+    this.kit.add(this.dark, box(0.28, 0.02, 0.22, V(x - uz * 0.16, y + 0.855, z + ux * 0.16), [0, turn + 0.2, 0]));
+    this.kit.add(this.brass, cylinder(0.13, 0.13, 0.05, V(x + uz * 0.16 + ux * 0.1, y + 0.98, z - ux * 0.16 + uz * 0.1), [Math.PI / 2, turn, 0], 16));
+    this.kit.add(this.dark, cylinder(0.05, 0.05, 0.06, V(x + uz * 0.16 + ux * 0.1, y + 0.98, z - ux * 0.16 + uz * 0.1), [Math.PI / 2, turn, 0], 10));
+    const point = V(cx + ux * (SHELF_RADIUS - 0.35), y, cz + uz * (SHELF_RADIUS - 0.35));
+    this.points.set('logStand', point);
+    this.points.set('dial', point);
+  }
+}

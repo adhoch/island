@@ -53,6 +53,11 @@ export class Hud {
     setTimeout(() => (this.hint.style.opacity = '0'), 14000);
   }
 
+  /** false after show(false): the game's own overlays follow it */
+  get visible() {
+    return this.shown;
+  }
+
   show(v: boolean) {
     this.shown = v;
     this.root.style.display = v ? 'block' : 'none';

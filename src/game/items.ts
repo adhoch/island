@@ -1,11 +1,13 @@
 /**
- * The things hidden on the island. Pure data: add an entry and it is hidden, findable, holdable and listed in the
- * journal. Each hunt picks one of an item's `spots` (shuffled by the save's seed), so a second hunt, or a cousin's
- * hunt, is not the same walk.
+ * The things hidden on the island, the things made or given along the way, and the rules for combining them. Pure
+ * data: add an entry to ITEMS and it is hidden, findable and listed in the journal. Each hunt picks one of an item's
+ * `spots` (shuffled by the save's seed), so a second hunt, or a cousin's hunt, is not the same walk.
  *
  * `model` is optional: without it the item is drawn by its placeholder builder (placeholders.ts). Point it at a GLB
  * under public/ to swap in a real model; the grip then needs adjusting (see Game.grip in the console).
  */
+
+import { rng, type SaveData } from './Save';
 
 export interface HideSpot {
   /** world x, z in metres (see world/layout.ts for the map) */
@@ -23,20 +25,41 @@ export interface Grip {
   rot: [number, number, number];
 }
 
-export interface ItemDef {
+/** weapons and tools can be held; parts are only for combining; story things belong to the keeper's log */
+export type ThingKind = 'weapon' | 'tool' | 'part' | 'story';
+
+export interface Thing {
   id: string;
   name: string;
-  /** one line for the journal once it is found */
+  /** one line for the journal once the player has it */
   blurb: string;
+  /** what it is; a thing without a kind is a weapon */
+  kind?: ThingKind;
   /** a GLB to use instead of the placeholder, relative to the site root */
   model?: string;
   /** scale applied to `model` */
   modelScale?: number;
   grip: Grip;
+}
+
+/** a thing hidden somewhere on the island */
+export interface ItemDef extends Thing {
   spots: HideSpot[];
 }
 
+/** two things the player has, used up to make one new thing */
+export interface Recipe {
+  inputs: [string, string];
+  output: string;
+}
+
 const HELD: Grip = { pos: [0.09, -0.02, 0], rot: [Math.PI / 2, 0, 0] };
+
+/**
+ * The first ORIGINAL_ITEMS entries are the first hunt's weapons. Their order and their spots must not change: a
+ * save's seed picks their spots in this order (see pickSpots), so a hunt in progress keeps its hiding places.
+ */
+export const ORIGINAL_ITEMS = 5;
 
 export const ITEMS: ItemDef[] = [
   {
@@ -94,4 +117,164 @@ export const ITEMS: ItemDef[] = [
       { at: [-286, -306], clue: 'All the way up at the foot of the lighthouse.' },
     ],
   },
+  {
+    id: 'spear',
+    name: 'Spear',
+    blurb: 'A long pole with a sharp stone tip.',
+    model: 'assets/hunt/spear.glb',
+    modelScale: 0.85,
+    grip: HELD,
+    spots: [
+      { at: [-120, -150], clue: 'On the high trail, far past the top of the waterfall.' },
+      { at: [-60, -130], clue: 'Up on the plateau, where the trail heads for the mountain.' },
+      { at: [-385, 30], clue: 'On the long trail between the village and the lighthouse.' },
+    ],
+  },
+  {
+    id: 'shield',
+    name: 'Turtle Shield',
+    blurb: 'Round and tough, like a turtle shell.',
+    model: 'assets/hunt/shield.glb',
+    grip: HELD,
+    spots: [
+      { at: [240, 398], clue: 'On the south shore trail, a long walk from anywhere.' },
+      { at: [360, 392], clue: 'On the south shore, not far from the end of the beach.' },
+      { at: [0, 432], clue: 'Halfway along the south shore trail.' },
+    ],
+  },
+  {
+    id: 'stick',
+    name: 'Long Stick',
+    blurb: 'Straight and springy. It could become something.',
+    kind: 'part',
+    grip: HELD,
+    spots: [
+      { at: [470, -86], clue: 'Beside the trail from the beach to the waterfall.' },
+      { at: [540, -98], clue: 'Just into the trees, where the trail leaves the beach.' },
+    ],
+  },
+  {
+    id: 'cord',
+    name: 'Fishing Cord',
+    blurb: 'Strong twine from the fishing village.',
+    kind: 'part',
+    grip: HELD,
+    spots: [
+      { at: [-418, 344], clue: 'On the sand in front of the fishing village.' },
+      { at: [-466, 346], clue: 'On the village beach, near the boats.' },
+    ],
+  },
+  {
+    id: 'hook',
+    name: 'Shell Hook',
+    blurb: 'A hook carved from a shiny shell.',
+    kind: 'part',
+    grip: HELD,
+    spots: [
+      { at: [578, 50], clue: 'In the sand on the beach where you woke up.' },
+      { at: [606, -20], clue: 'By the water on the north half of the beach.' },
+    ],
+  },
+  {
+    id: 'quiver',
+    name: 'Quiver of Arrows',
+    blurb: 'A bundle of arrows. Now where is a bow?',
+    kind: 'part',
+    model: 'assets/hunt/quiver.glb',
+    modelScale: 0.55,
+    grip: HELD,
+    spots: [
+      { at: [-330, -100], clue: 'On the trail that climbs toward the lighthouse.' },
+      { at: [-262, -140], clue: 'Where two trails meet below the mountain top.' },
+    ],
+  },
+  {
+    id: 'driftwood',
+    name: 'Driftwood Branch',
+    blurb: 'Dry, pale wood washed up by the sea.',
+    kind: 'part',
+    grip: HELD,
+    spots: [
+      { at: [120, 420], clue: 'Washed up on the south shore.' },
+      { at: [-130, 418], clue: 'On the south shore, on the way to the village.' },
+    ],
+  },
+  {
+    id: 'rag',
+    name: 'Oily Rag',
+    blurb: 'It smells of lamp oil.',
+    kind: 'part',
+    grip: HELD,
+    spots: [
+      { at: [-452, 362], clue: 'Out on the long jetty at the fishing village.' },
+      { at: [-447, 286], clue: 'Between the huts of the fishing village.' },
+    ],
+  },
 ];
+
+/** things with no hiding place: made by combining, or given by the keeper's log (see story.ts) */
+export const MADE: Thing[] = [
+  { id: 'pole', name: 'Fishing Pole', blurb: 'A stick with a line. It still needs a hook.', kind: 'part', grip: HELD },
+  { id: 'rod', name: 'Fishing Rod', blurb: 'Stick, cord and hook. Ready for the jetty.', kind: 'tool', model: 'assets/hunt/rod.glb', grip: HELD },
+  { id: 'bowArrows', name: 'Bow and Arrows', blurb: 'The bow, and something to shoot.', kind: 'weapon', grip: HELD },
+  { id: 'torch', name: 'Torch', blurb: 'Driftwood wrapped in an oily rag. It glows.', kind: 'tool', grip: HELD },
+  { id: 'tornLeft', name: 'Torn Page (left half)', blurb: 'Half of a drawing. The tear runs down the right side.', kind: 'story', grip: HELD },
+  { id: 'tornRight', name: 'Torn Page (right half)', blurb: 'Half of a drawing. The tear runs down the left side.', kind: 'story', grip: HELD },
+  { id: 'map', name: "Keeper's Map", blurb: 'Both halves together: the whole island, with the keeper\'s marks.', kind: 'story', grip: HELD },
+  { id: 'keyA', name: 'Cipher Key (first half)', blurb: 'Signs for the letters A to M, copied from a marker stone.', kind: 'story', grip: HELD },
+  { id: 'keyB', name: 'Cipher Key (second half)', blurb: 'Signs for the letters N to Z, from the sea chest.', kind: 'story', grip: HELD },
+  { id: 'cipherKey', name: 'Cipher Key', blurb: 'Every sign and its letter. Now the secret note can be read.', kind: 'story', grip: HELD },
+  { id: 'ring', name: 'Brass Ring', blurb: 'A heavy ring with a groove. Something round fits inside.', kind: 'story', grip: HELD },
+  { id: 'lens', name: 'Glass Lens', blurb: 'Thick, clear glass that bends the light.', kind: 'story', grip: HELD },
+  { id: 'signalLens', name: 'Signal Lens', blurb: 'The lens in its ring. It fits the lighthouse dial.', kind: 'story', grip: HELD },
+  { id: 'note', name: 'Secret Note', blurb: "The keeper's last entry, written in signs.", kind: 'story', grip: HELD },
+  { id: 'cutlass', name: "Captain's Cutlass", blurb: 'A curved sea sword, a present from the captain.', kind: 'weapon', model: 'assets/hunt/cutlass.glb', grip: HELD },
+  { id: 'spyglass', name: 'Spyglass', blurb: 'The captain watched the whole island through this.', kind: 'tool', model: 'assets/hunt/spyglass.glb', grip: HELD },
+];
+
+export const RECIPES: Recipe[] = [
+  { inputs: ['tornLeft', 'tornRight'], output: 'map' },
+  { inputs: ['keyA', 'keyB'], output: 'cipherKey' },
+  { inputs: ['ring', 'lens'], output: 'signalLens' },
+  { inputs: ['stick', 'cord'], output: 'pole' },
+  { inputs: ['pole', 'hook'], output: 'rod' },
+  { inputs: ['bow', 'quiver'], output: 'bowArrows' },
+  { inputs: ['driftwood', 'rag'], output: 'torch' },
+];
+
+const THINGS = new Map<string, Thing>([...ITEMS, ...MADE].map((t) => [t.id, t]));
+
+export function thing(id: string): Thing | undefined {
+  return THINGS.get(id);
+}
+
+export function kindOf(t: Thing): ThingKind {
+  return t.kind ?? 'weapon';
+}
+
+/** weapons and tools go in the hand */
+export function holdable(t: Thing) {
+  return kindOf(t) === 'weapon' || kindOf(t) === 'tool';
+}
+
+/** the weapons hidden on the island: what "Found X of N" counts */
+export const HIDDEN_WEAPONS = ITEMS.filter((i) => kindOf(i) === 'weapon');
+
+/** what the player has now: everything found or made, less what combining used up */
+export function has(save: Pick<SaveData, 'found' | 'made' | 'used'>): string[] {
+  return [...save.found, ...save.made].filter((id) => !save.used.includes(id));
+}
+
+/**
+ * Where each item hides for a seed. The original items draw from the seed's own stream, in order, exactly as the
+ * first hunt did; every later item draws from a second stream, so adding items never moves an original.
+ */
+export function pickSpots(seed: number): Map<string, HideSpot> {
+  const original = rng(seed), later = rng((seed ^ 0x9e3779b9) >>> 0);
+  const picked = new Map<string, HideSpot>();
+  ITEMS.forEach((def, i) => {
+    const rand = i < ORIGINAL_ITEMS ? original : later;
+    picked.set(def.id, def.spots[Math.floor(rand() * def.spots.length)]);
+  });
+  return picked;
+}

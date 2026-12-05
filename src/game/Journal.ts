@@ -1,15 +1,41 @@
 /**
- * The hunt's on-screen parts, all plain DOM over the canvas: the "pick up" prompt, the banner when something is
- * found, a small found-count badge, and the journal (the bag): one card per item, a clue while it is hidden, a tap
- * to hold it once found. Sized for small hands on a tablet.
+ * The hunt's on-screen parts, all plain DOM over the canvas: the prompt, the banner when something is found, a small
+ * found-count badge, a line for hints, and the journal (the bag). The bag lists the weapons (a clue while one is
+ * hidden, a tap to hold it once found), the other things found, made or given (two of them can be put together),
+ * and the keeper's log. The lamp dial in the lighthouse opens here too. Sized for small hands on a tablet: every
+ * choice is a button, and nothing is ever typed.
  */
-import type { ItemDef } from './items';
+import type { Thing } from './items';
+import type { Difficulty } from './Save';
+import { POINTS_16, SIGNS, signPath, type PictureClue } from './story';
 
 export interface JournalEntry {
-  def: ItemDef;
+  def: Thing;
   found: boolean;
   equipped: boolean;
   clue: string;
+  /** used up in a combination: still found, no longer in the bag */
+  used?: boolean;
+  /** goes in the hand (weapons and tools); other things are only for combining or belong to the log */
+  holdable?: boolean;
+}
+
+export interface LogEntry {
+  title: string;
+  text: string;
+  /** Easy's picture clue to the next place */
+  clue: PictureClue | null;
+}
+
+/** everything the bag shows besides the weapons */
+export interface JournalMore {
+  others: JournalEntry[];
+  log: LogEntry[];
+  difficulty: Difficulty;
+  /** the secret note, once the player has it: sign numbers, -1 for a space */
+  note: number[] | null;
+  /** the signs the player can read (Hard, with the whole cipher key) */
+  key: number[] | null;
 }
 
 export interface JournalActions {
@@ -17,6 +43,8 @@ export interface JournalActions {
   setFinder(on: boolean): void;
   newHunt(): void;
   closed(): void;
+  combine?(a: string, b: string): void;
+  setDifficulty?(difficulty: Difficulty): void;
 }
 
 const CSS = `
@@ -25,32 +53,112 @@ const CSS = `
     background: rgba(20, 14, 8, 0.6); font-size: 17px; opacity: 0; transition: opacity 0.2s; white-space: nowrap; }
   #hunt .prompt b { display: inline-block; min-width: 1.5em; margin-right: 8px; padding: 1px 7px; border-radius: 6px; background: #f6efe2; color: #2a1c10; text-align: center; }
   #hunt .banner { position: absolute; left: 50%; bottom: 11%; transform: translate(-50%, 8px); padding: 14px 28px; border-radius: 16px;
-    background: rgba(246, 239, 226, 0.94); color: #2a1c10; font-size: 24px; font-weight: 700; opacity: 0; transition: opacity 0.4s, transform 0.4s; text-align: center; }
+    background: rgba(246, 239, 226, 0.94); color: #2a1c10; font-size: 24px; font-weight: 700; opacity: 0; transition: opacity 0.4s, transform 0.4s; text-align: center; max-width: 86vw; }
   #hunt .banner.on { opacity: 1; transform: translate(-50%, 0); }
   #hunt .banner small { display: block; font-size: 14px; font-weight: 500; opacity: 0.75; }
+  #hunt .say { position: absolute; left: 50%; bottom: 29%; transform: translateX(-50%); max-width: min(560px, 86vw); padding: 10px 18px; border-radius: 14px;
+    background: rgba(20, 14, 8, 0.9); font-size: 16px; text-align: center; opacity: 0; transition: opacity 0.3s; }
+  #hunt .say.on { opacity: 1; }
   #hunt .count { position: absolute; right: 22px; top: 18px; padding: 6px 12px; border-radius: 999px; background: rgba(20, 14, 8, 0.45); font-size: 14px; letter-spacing: 0.04em; }
   #hunt .helper { position: absolute; left: 22px; top: 18px; width: 76px; padding: 10px 0 8px; border-radius: 18px; background: rgba(20, 14, 8, 0.5); text-align: center; font-size: 14px; font-weight: 600; display: none; }
   #hunt .helper i { display: block; width: 0; height: 0; margin: 2px auto 8px; border-left: 15px solid transparent; border-right: 15px solid transparent; border-bottom: 34px solid #ffd45a; }
   #hunt .book { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(12, 8, 4, 0.55); pointer-events: auto; }
   #hunt .book.on { display: flex; }
-  #hunt .page { width: min(680px, 92vw); max-height: 88vh; overflow: auto; padding: 22px; border-radius: 20px; background: #f6efe2; color: #2a1c10; box-sizing: border-box; }
-  #hunt .page h2 { margin: 0 0 4px; font-size: 24px; }
-  #hunt .page p.sub { margin: 0 0 14px; opacity: 0.7; }
+  #hunt .page { width: min(720px, 94vw); max-height: 90vh; overflow: auto; padding: 22px; border-radius: 20px; background: #f6efe2; color: #2a1c10; box-sizing: border-box; }
+  #hunt .page h2 { margin: 18px 0 4px; font-size: 22px; }
+  #hunt .page h2:first-child { margin-top: 0; font-size: 24px; }
+  #hunt .page p.sub { margin: 0 0 12px; opacity: 0.7; }
   #hunt .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
   #hunt .card { padding: 14px; border-radius: 14px; border: 2px solid rgba(42, 28, 16, 0.15); background: #fffaf0; text-align: left; font: inherit; color: inherit; min-height: 104px; }
   #hunt .card.hidden { background: rgba(42, 28, 16, 0.06); border-style: dashed; }
   #hunt .card.held { border-color: #d6402f; box-shadow: 0 0 0 3px rgba(214, 64, 47, 0.2); }
+  #hunt .card.picked { border-color: #2f7fd6; box-shadow: 0 0 0 3px rgba(47, 127, 214, 0.25); }
   #hunt .card h3 { margin: 0 0 6px; font-size: 17px; }
   #hunt .card .tag { display: inline-block; margin-top: 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #d6402f; }
   #hunt .row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
   #hunt .row button { padding: 11px 16px; border-radius: 12px; border: 0; background: #2a1c10; color: #f6efe2; font: 600 15px/1 inherit; }
   #hunt .row button.soft { background: rgba(42, 28, 16, 0.12); color: #2a1c10; }
+  #hunt .row button.on { background: #2f7fd6; color: #fff; }
+  #hunt .entry { display: flex; gap: 14px; align-items: flex-start; padding: 12px 0; border-top: 1px solid rgba(42, 28, 16, 0.14); }
+  #hunt .entry h3 { margin: 0 0 4px; font-size: 17px; }
+  #hunt .entry p { margin: 0; }
+  #hunt .entry .clue { flex: 0 0 104px; text-align: center; font-size: 13px; font-weight: 600; }
+  #hunt .entry .clue svg { display: block; width: 72px; height: 72px; margin: 0 auto 4px; }
+  #hunt .signs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin: 8px 0; }
+  #hunt .signs svg, #hunt .dial svg { width: 30px; height: 30px; }
+  #hunt .signs .gap { width: 16px; }
+  #hunt .key { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; margin: 8px 0; }
+  #hunt .key div { display: flex; align-items: center; gap: 2px; padding: 2px 4px; border-radius: 8px; background: rgba(42, 28, 16, 0.07); font-weight: 700; }
+  #hunt .key svg { width: 24px; height: 24px; }
+  #hunt svg path, #hunt svg circle { fill: none; stroke: #2a1c10; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+  #hunt .dial { position: relative; width: min(340px, 78vw); height: min(340px, 78vw); margin: 14px auto 0; border-radius: 50%; border: 3px solid rgba(42, 28, 16, 0.25); background: #fffaf0; }
+  #hunt .dial button { position: absolute; width: 54px; height: 54px; margin: -27px 0 0 -27px; border-radius: 50%; border: 2px solid rgba(42, 28, 16, 0.25); background: #f6efe2; color: #2a1c10; font: 700 14px/1 inherit; }
 `;
+
+const SVG = 'http://www.w3.org/2000/svg';
+
+function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = '') {
+  const n = document.createElement(tag);
+  n.textContent = text;
+  if (cls) n.className = cls;
+  return n;
+}
+
+function drawing(box: number, paths: string[], circles: [number, number, number][] = []) {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${box} ${box}`);
+  for (const d of paths) {
+    const path = document.createElementNS(SVG, 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+  for (const [cx, cy, r] of circles) {
+    const circle = document.createElementNS(SVG, 'circle');
+    circle.setAttribute('cx', String(cx));
+    circle.setAttribute('cy', String(cy));
+    circle.setAttribute('r', String(r));
+    svg.appendChild(circle);
+  }
+  return svg;
+}
+
+const signDrawing = (sign: number) => drawing(24, [signPath(SIGNS[sign])]);
+
+/** a row of signs; -1 leaves a gap between words */
+function signRow(signs: number[]) {
+  const row = el('div', '', 'signs');
+  for (const sign of signs) row.appendChild(sign < 0 ? el('span', '', 'gap') : signDrawing(sign));
+  return row;
+}
+
+/** each readable sign beside its letter */
+function keyTable(key: number[]) {
+  const table = el('div', '', 'key');
+  for (const sign of key) {
+    const cell = el('div');
+    cell.append(signDrawing(sign), String.fromCharCode(65 + sign));
+    table.appendChild(cell);
+  }
+  return table;
+}
+
+/** Easy's clue: a little compass with an arrow on the bearing, the pace count, and where it leads */
+function pictureClue(clue: PictureClue) {
+  const a = (clue.bearing * Math.PI) / 180;
+  const tip = [36 + Math.sin(a) * 24, 36 - Math.cos(a) * 24], tail = [36 - Math.sin(a) * 16, 36 + Math.cos(a) * 16];
+  const barb = (turn: number) => `L${(tip[0] - Math.sin(a + turn) * 10).toFixed(1)} ${(tip[1] + Math.cos(a + turn) * 10).toFixed(1)}`;
+  const arrow = `M${tail[0].toFixed(1)} ${tail[1].toFixed(1)} L${tip[0].toFixed(1)} ${tip[1].toFixed(1)} ${barb(0.5)} M${tip[0].toFixed(1)} ${tip[1].toFixed(1)} ${barb(-0.5)}`;
+  const box = el('div', '', 'clue');
+  // the "N" at the top of the ring
+  box.append(drawing(72, [arrow, 'M33 9 L33 2 L39 9 L39 2'], [[36, 36, 26]]), `${clue.paces} paces to ${clue.to}`);
+  return box;
+}
 
 export class Journal {
   private root = document.createElement('div');
   private prompt = document.createElement('div');
   private banner = document.createElement('div');
+  private say = document.createElement('div');
   private count = document.createElement('div');
   private helper = document.createElement('div');
   private needle = document.createElement('i');
@@ -59,7 +167,15 @@ export class Journal {
   private book = document.createElement('div');
   private page = document.createElement('div');
   private bannerT = 0;
+  private sayT = 0;
   private armed = false;
+  /** choosing two things to put together; the first choice, once made */
+  private combining = false;
+  private picked: string | null = null;
+  private shown = true;
+  /** the page shows the lamp dial, not the bag */
+  private dialing = false;
+  private last: { entries: JournalEntry[]; finder: boolean; touch: boolean; more?: JournalMore } | null = null;
   open = false;
 
   constructor(private actions: JournalActions) {
@@ -69,6 +185,7 @@ export class Journal {
     this.root.id = 'hunt';
     this.prompt.className = 'prompt';
     this.banner.className = 'banner';
+    this.say.className = 'say';
     this.count.className = 'count';
     this.book.className = 'book';
     this.page.className = 'page';
@@ -79,24 +196,28 @@ export class Journal {
     });
     this.helper.className = 'helper';
     this.helper.append(this.needle, this.far);
-    this.root.append(this.count, this.helper, this.prompt, this.banner, this.book);
+    // (the messages come after the book, so they show over the open bag: joining two things answers there)
+    this.root.append(this.count, this.helper, this.prompt, this.book, this.say, this.banner);
     document.body.appendChild(this.root);
   }
 
+  /** hide everything (photo mode, or the HUD is off) */
   show(v: boolean) {
+    if (v === this.shown) return;
+    this.shown = v;
     this.root.style.display = v ? 'block' : 'none';
   }
 
-  /** "pick up" line; null hides it */
-  setPrompt(name: string | null, touch: boolean) {
-    if (!name) {
+  /** the line that says what the grab key does here ("Pick up the Slingshot"); null hides it */
+  setPrompt(action: string | null, touch: boolean) {
+    if (!action) {
       this.prompt.style.opacity = '0';
       return;
     }
     this.prompt.replaceChildren();
     const key = document.createElement('b');
     key.textContent = touch ? 'Grab' : 'E';
-    this.prompt.append(key, `Pick up the ${name}`);
+    this.prompt.append(key, action);
     this.prompt.style.opacity = '1';
   }
 
@@ -117,12 +238,24 @@ export class Journal {
   }
 
   celebrate(name: string, left: number) {
-    this.banner.replaceChildren(`You found the ${name}!`);
+    this.announce(`You found the ${name}!`, left === 0 ? 'That is every weapon. Amazing!' : left === 1 ? 'Just 1 more weapon to find.' : `${left} more weapons to find.`);
+  }
+
+  /** the big banner: something was found, made, or added to the log */
+  announce(title: string, small: string) {
+    this.banner.replaceChildren(title);
     const s = document.createElement('small');
-    s.textContent = left === 0 ? 'That is every one of them. Amazing!' : left === 1 ? 'Just 1 more to find.' : `${left} more to find.`;
+    s.textContent = small;
     this.banner.appendChild(s);
     this.banner.classList.add('on');
-    this.bannerT = 4.5;
+    this.bannerT = 5;
+  }
+
+  /** a quiet line: why something is not ready yet */
+  tell(text: string) {
+    this.say.textContent = text;
+    this.say.classList.add('on');
+    this.sayT = 6;
   }
 
   update(dt: number) {
@@ -130,58 +263,171 @@ export class Journal {
       this.bannerT -= dt;
       if (this.bannerT <= 0) this.banner.classList.remove('on');
     }
+    if (this.sayT > 0) {
+      this.sayT -= dt;
+      if (this.sayT <= 0) this.say.classList.remove('on');
+    }
   }
 
   toggle(on = !this.open) {
     if (on === this.open) return;
     this.open = on;
     this.armed = false;
+    this.combining = false;
+    this.picked = null;
+    this.dialing = false;
     this.book.classList.toggle('on', on);
     // the mouse is needed for the cards
-    if (on) document.exitPointerLock?.();
-    else this.actions.closed();
+    if (on) {
+      document.exitPointerLock?.();
+      this.draw();
+    } else this.actions.closed();
   }
 
-  render(entries: JournalEntry[], finder: boolean, touch: boolean) {
+  render(entries: JournalEntry[], finder: boolean, touch: boolean, more?: JournalMore) {
+    this.last = { entries, finder, touch, more };
     const found = entries.filter((e) => e.found).length;
     this.count.textContent = `Found ${found} of ${entries.length}${touch ? '' : ' · J opens your bag'}`;
-    const el = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls = '') => {
-      const n = document.createElement(tag);
-      n.textContent = text;
-      if (cls) n.className = cls;
-      return n;
-    };
-    const cards = el('div', '', 'cards');
-    for (const e of entries) {
-      const card = el('button', '', `card${e.found ? '' : ' hidden'}${e.equipped ? ' held' : ''}`);
-      card.append(el('h3', e.found ? e.def.name : '???'), el('div', e.found ? e.def.blurb : e.clue));
-      if (e.found) {
-        card.append(el('span', e.equipped ? 'In your hand' : 'Tap to hold', 'tag'));
-        card.addEventListener('click', () => this.actions.equip(e.equipped ? null : e.def.id));
-      } else card.disabled = true;
-      cards.appendChild(card);
+    this.draw();
+  }
+
+  private card(e: JournalEntry) {
+    const have = e.found && !e.used;
+    const card = el('button', '', `card${have ? '' : ' hidden'}${e.equipped ? ' held' : ''}${this.picked === e.def.id ? ' picked' : ''}`);
+    card.dataset.thing = e.def.id;
+    card.append(el('h3', e.found ? e.def.name : '???'), el('div', e.used ? 'Used to make something new.' : e.found ? e.def.blurb : e.clue));
+    if (!have) {
+      card.disabled = true;
+      return card;
     }
+    if (this.combining) card.append(el('span', this.picked === e.def.id ? 'Chosen' : 'Tap to choose', 'tag'));
+    else if (e.holdable !== false) card.append(el('span', e.equipped ? 'In your hand' : 'Tap to hold', 'tag'));
+    card.addEventListener('click', () => {
+      if (this.combining) this.choose(e.def.id);
+      else if (e.holdable !== false) this.actions.equip(e.equipped ? null : e.def.id);
+    });
+    return card;
+  }
+
+  /** the first tap chooses a thing, the second puts the two together */
+  private choose(id: string) {
+    if (this.picked === id) this.picked = null;
+    else if (this.picked === null) this.picked = id;
+    else {
+      const first = this.picked;
+      this.combining = false;
+      this.picked = null;
+      this.actions.combine?.(first, id);
+    }
+    this.draw();
+  }
+
+  private draw() {
+    if (!this.last || !this.open || this.dialing) return;
+    const { entries, finder, more } = this.last;
+    const found = entries.filter((e) => e.found).length;
+    const cards = el('div', '', 'cards');
+    for (const e of entries) cards.appendChild(this.card(e));
     const row = el('div', '', 'row');
     const close = el('button', 'Back to the island');
     close.addEventListener('click', () => this.toggle(false));
+    row.append(close);
+    if (more && this.actions.combine) {
+      const join = el('button', this.combining ? 'Stop choosing' : 'Put two things together', this.combining ? 'on' : 'soft');
+      join.dataset.action = 'combine';
+      join.addEventListener('click', () => {
+        this.combining = !this.combining;
+        this.picked = null;
+        this.draw();
+      });
+      row.append(join);
+    }
     const fin = el('button', `Helper arrow and beeps: ${finder ? 'on' : 'off'}`, 'soft');
     fin.addEventListener('click', () => this.actions.setFinder(!finder));
-    const again = el('button', this.armed ? 'Tap again to hide everything' : 'Start a new hunt', 'soft');
+    row.append(fin);
+    if (more && this.actions.setDifficulty) {
+      const level = el('button', `Clues: ${more.difficulty === 'easy' ? 'Easy' : 'Hard'}`, 'soft');
+      level.dataset.action = 'difficulty';
+      level.addEventListener('click', () => this.actions.setDifficulty?.(more.difficulty === 'easy' ? 'hard' : 'easy'));
+      row.append(level);
+    }
+    const again = el('button', this.armed ? 'Tap again: hide everything and start the story over' : 'Start a new hunt', 'soft');
+    again.dataset.action = 'newHunt';
     again.addEventListener('click', () => {
       if (!this.armed) {
         this.armed = true;
-        again.textContent = 'Tap again to hide everything';
+        this.draw();
         return;
       }
       this.armed = false;
       this.actions.newHunt();
     });
-    row.append(close, fin, again);
-    this.page.replaceChildren(
-      el('h2', 'Your bag'),
-      el('p', found === entries.length ? 'You found everything on the island!' : 'Read a clue, then go and look. The yellow arrow points to the nearest one.', 'sub'),
-      cards,
-      row,
-    );
+    row.append(again);
+    const sub = this.combining
+      ? 'Tap two things to put them together.'
+      : found === entries.length ? 'You found every weapon on the island!' : 'Read a clue, then go and look. The yellow arrow points to the nearest one.';
+    const parts: Node[] = [el('h2', 'Your bag'), el('p', sub, 'sub'), cards];
+    parts.push(row);
+    if (more) {
+      if (more.log.length) {
+        parts.push(el('h2', "The keeper's log"));
+        if (more.note) {
+          parts.push(el('p', more.key ? 'The secret note, and the signs you can read:' : 'The secret note:', 'sub'), signRow(more.note));
+          if (more.key) parts.push(keyTable(more.key));
+        }
+        // the newest entry first: it says where to go next
+        [...more.log].reverse().forEach((entry) => {
+          const box = el('div', '', 'entry');
+          const words = el('div');
+          words.append(el('h3', entry.title), el('p', entry.text));
+          if (entry.clue) box.append(pictureClue(entry.clue));
+          box.append(words);
+          parts.push(box);
+        });
+      }
+      if (more.others.length) {
+        const others = el('div', '', 'cards');
+        for (const e of more.others) others.appendChild(this.card(e));
+        parts.push(el('h2', 'Other things'), others);
+      }
+    }
+    const top = this.page.scrollTop;
+    this.page.replaceChildren(...parts);
+    this.page.scrollTop = top;
   }
+
+  /**
+   * The lamp dial: 8 signs (Easy) or 16 compass points (Hard) round a ring, north at the top. `pick` gets the
+   * position tapped. The note (and the key, when the player can read it) is shown above, so nothing has to be
+   * remembered.
+   */
+  openDial(points: 8 | 16, note: number[] | null, key: number[] | null, pick: (index: number) => void) {
+    this.toggle(true);
+    this.dialing = true;
+    const dial = el('div', '', 'dial');
+    for (let i = 0; i < points; i++) {
+      const a = (i / points) * Math.PI * 2;
+      const button = el('button', points === 16 ? POINTS_16[i] : '');
+      button.dataset.dial = String(i);
+      if (points === 8) button.appendChild(signDrawing(i));
+      button.style.left = `${50 + Math.sin(a) * 41}%`;
+      button.style.top = `${50 - Math.cos(a) * 41}%`;
+      button.addEventListener('click', () => {
+        this.toggle(false);
+        pick(i);
+      });
+      dial.appendChild(button);
+    }
+    const row = el('div', '', 'row');
+    const close = el('button', 'Back to the island');
+    close.addEventListener('click', () => this.toggle(false));
+    row.append(close);
+    const parts: Node[] = [el('h2', 'The lamp dial'), el('p', points === 8 ? "Tap the sign from the keeper's note." : 'Set the dial to the point of the compass the note names.', 'sub')];
+    if (note) parts.push(signRow(note));
+    if (key) parts.push(keyTable(key));
+    parts.push(dial, row);
+    this.page.replaceChildren(...parts);
+    this.page.scrollTop = 0;
+  }
+
 }

@@ -207,7 +207,7 @@ async function boot() {
 
   engine.setupPost();
   const hud = new Hud(params.hud);
-  const game = new Game({ scene, camera, hf, colliders, player, input, audio });
+  const game = new Game({ scene, camera, hf, colliders, player, input, audio, tod, sky, lighthouse, hudVisible: () => hud.visible });
   if (!params.test) engine.addUpdater(adaptiveScale(engine));
   ctx.game = game;
   const dbg = new DebugOverlay({

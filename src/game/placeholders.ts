@@ -1,6 +1,6 @@
 /**
- * Stand-in models for the hidden items, built from boxes, cylinders and cones so the game is playable before any
- * real art exists. Every builder returns a group whose handle sits at the origin and runs up +y, in metres: the same
+ * Stand-in models for the hidden items and everything made or given along the way, built from boxes, cylinders and
+ * cones so the game is playable before any real art exists. Every builder returns a group whose handle sits at the origin and runs up +y, in metres: the same
  * convention a real GLB should be brought to (origin at the grip).
  */
 import * as THREE from 'three/webgpu';
@@ -104,7 +104,160 @@ function bow() {
   return g;
 }
 
-const BUILDERS: Record<string, () => THREE.Group> = { slingshot, sword, trident, boomerang, bow };
+const STONE = 0x8a8f94, STEEL = 0xc9ced6, PAPER = 0xefe2c0, INK = 0x3a2c1c, BRASS = 0xc9a23a, GLASS = 0xbfe6ee, SHELL = 0xf4d9c6, GREEN = 0x5f8f5a, RAG = 0x6f6a55;
+
+function spear() {
+  const g = new THREE.Group();
+  part(g, cyl(0.017, 1.5), mat(WOOD), [0, 0.5, 0]);
+  part(g, cyl(0.02, 0.1), mat(LEATHER), [0, 1.2, 0]);
+  part(g, new THREE.ConeGeometry(0.045, 0.2, 6), mat(STONE, 0.5), [0, 1.35, 0]);
+  return g;
+}
+
+function shield() {
+  const g = new THREE.Group();
+  // held by a strap behind the boss; the face looks forward (+z)
+  part(g, new THREE.SphereGeometry(0.34, 14, 8, 0, Math.PI * 2, 0, 0.9), mat(GREEN, 0.6), [0, 0.1, -0.2], [Math.PI / 2, 0, 0]);
+  part(g, new THREE.SphereGeometry(0.07, 10, 8), mat(DARK_WOOD), [0, 0.1, 0.13]);
+  part(g, box(0.05, 0.2, 0.02), mat(LEATHER), [0, 0.1, -0.02]);
+  return g;
+}
+
+function stick() {
+  const g = new THREE.Group();
+  part(g, cyl(0.016, 1.3, 0.011), mat(WOOD), [0, 0.5, 0]);
+  return g;
+}
+
+function cord() {
+  const g = new THREE.Group();
+  for (let i = 0; i < 4; i++) part(g, new THREE.TorusGeometry(0.07, 0.012, 6, 14), mat(CREAM, 0.9), [0, 0.03 + i * 0.022, 0], [Math.PI / 2, 0, i]);
+  return g;
+}
+
+function hook() {
+  const g = new THREE.Group();
+  part(g, cyl(0.008, 0.12), mat(SHELL, 0.3), [0, 0.07, 0]);
+  part(g, new THREE.TorusGeometry(0.035, 0.008, 6, 12, Math.PI), mat(SHELL, 0.3), [0.035, 0.01, 0], [0, 0, Math.PI]);
+  return g;
+}
+
+function arrow(g: THREE.Group, x: number, z: number, base: number) {
+  part(g, cyl(0.006, 0.5), mat(WOOD), [x, base + 0.25, z]);
+  part(g, box(0.04, 0.07, 0.004), mat(RED, 0.6), [x, base + 0.47, z]);
+}
+
+function quiver() {
+  const g = new THREE.Group();
+  part(g, cyl(0.05, 0.4, 0.06), mat(LEATHER), [0, 0.2, 0]);
+  [[-0.02, 0.01], [0.02, 0.015], [0, -0.02]].forEach(([x, z]) => arrow(g, x, z, 0.1));
+  return g;
+}
+
+function driftwood() {
+  const g = new THREE.Group();
+  part(g, cyl(0.03, 0.7, 0.02), mat(CREAM, 0.9), [0, 0.25, 0]);
+  part(g, cyl(0.014, 0.2), mat(CREAM, 0.9), [0.06, 0.42, 0], [0, 0, -0.8]);
+  return g;
+}
+
+function rag() {
+  const g = new THREE.Group();
+  part(g, box(0.2, 0.02, 0.16), mat(RAG, 0.95), [0, 0.02, 0], [0.1, 0.3, 0.05]);
+  part(g, box(0.13, 0.02, 0.1), mat(RAG, 0.95), [0.03, 0.045, 0.02], [-0.15, -0.4, 0.1]);
+  return g;
+}
+
+function pole(withHook = false) {
+  const g = stick();
+  // the line runs from the tip and hangs down
+  part(g, cyl(0.003, 0.55), mat(CREAM, 0.5), [0.05, 0.88, 0], [0, 0, 0.09]);
+  if (withHook) part(g, new THREE.TorusGeometry(0.02, 0.005, 6, 10, Math.PI), mat(SHELL, 0.3), [0.075, 0.6, 0], [0, 0, Math.PI]);
+  return g;
+}
+
+function bowArrows() {
+  const g = bow();
+  arrow(g, 0, -0.05, -0.15);
+  return g;
+}
+
+function torch() {
+  const g = new THREE.Group();
+  part(g, cyl(0.022, 0.55), mat(CREAM, 0.9), [0, 0.2, 0]);
+  part(g, cyl(0.045, 0.14), mat(RAG, 0.95), [0, 0.5, 0]);
+  const glow = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.2, 8), mat(0xffa52e, 0.6));
+  glow.position.set(0, 0.66, 0);
+  g.add(glow);
+  return g;
+}
+
+/** a sheet of paper held by its bottom edge; `tear` is the side its ragged edge is on (-1 left, 1 right, 0 none) */
+function page(tear: number, marks: number) {
+  const g = new THREE.Group();
+  const w = tear ? 0.13 : 0.24;
+  part(g, box(w, 0.3, 0.004), mat(PAPER, 0.9), [(-tear * w) / 2 + (tear ? tear * 0.065 : 0), 0.18, 0]);
+  for (let i = 0; i < marks; i++) part(g, box(w * 0.7, 0.012, 0.005), mat(INK, 0.9), [(-tear * w) / 2 + (tear ? tear * 0.065 : 0), 0.28 - i * 0.04, 0.001]);
+  return g;
+}
+
+function ring() {
+  const g = new THREE.Group();
+  part(g, new THREE.TorusGeometry(0.09, 0.018, 8, 20), mat(BRASS, 0.3, 0.9), [0, 0.12, 0]);
+  return g;
+}
+
+function lens(inRing = false) {
+  const g = inRing ? ring() : new THREE.Group();
+  part(g, new THREE.SphereGeometry(0.08, 14, 10), mat(GLASS, 0.05, 0.1), [0, 0.12, 0]).scale.z = 0.3;
+  return g;
+}
+
+function cutlass() {
+  const g = new THREE.Group();
+  part(g, cyl(0.02, 0.15), mat(LEATHER), [0, 0, 0]);
+  part(g, new THREE.TorusGeometry(0.06, 0.01, 6, 12, Math.PI), mat(BRASS, 0.3, 0.9), [0, 0.02, 0.02], [0, Math.PI / 2, Math.PI / 2]);
+  part(g, box(0.09, 0.02, 0.05), mat(BRASS, 0.3, 0.9), [0, 0.085, 0]);
+  // the blade, bending back a little toward the tip
+  part(g, box(0.05, 0.36, 0.01), mat(STEEL, 0.25, 0.9), [0, 0.27, 0]);
+  part(g, box(0.045, 0.24, 0.01), mat(STEEL, 0.25, 0.9), [-0.018, 0.55, 0], [0, 0, 0.16]);
+  return g;
+}
+
+function spyglass() {
+  const g = new THREE.Group();
+  part(g, cyl(0.03, 0.2), mat(BRASS, 0.3, 0.9), [0, 0.06, 0]);
+  part(g, cyl(0.024, 0.16), mat(LEATHER), [0, 0.22, 0]);
+  part(g, cyl(0.019, 0.12), mat(BRASS, 0.3, 0.9), [0, 0.34, 0]);
+  return g;
+}
+
+/** the corked bottle the first page washes up in */
+function bottle() {
+  const g = new THREE.Group();
+  part(g, cyl(0.07, 0.24), mat(GREEN, 0.1, 0.1), [0, 0.12, 0]);
+  part(g, cyl(0.03, 0.1), mat(GREEN, 0.1, 0.1), [0, 0.29, 0]);
+  part(g, cyl(0.026, 0.05), mat(WOOD), [0, 0.36, 0]);
+  part(g, box(0.06, 0.14, 0.01), mat(PAPER, 0.9), [0, 0.12, 0]);
+  return g;
+}
+
+/** the sealed tin that floats under the falls */
+function tin() {
+  const g = new THREE.Group();
+  part(g, cyl(0.14, 0.12), mat(STEEL, 0.4, 0.8), [0, 0.06, 0]);
+  part(g, cyl(0.15, 0.03), mat(BRASS, 0.3, 0.9), [0, 0.13, 0]);
+  return g;
+}
+
+const BUILDERS: Record<string, () => THREE.Group> = {
+  slingshot, sword, trident, boomerang, bow,
+  spear, shield, stick, cord, hook, quiver, driftwood, rag,
+  pole: () => pole(), rod: () => pole(true), bowArrows, torch,
+  tornLeft: () => page(1, 3), tornRight: () => page(-1, 3), map: () => page(0, 2),
+  keyA: () => page(0, 5), keyB: () => page(0, 5), cipherKey: () => page(0, 6), note: () => page(0, 4),
+  ring, lens: () => lens(), signalLens: () => lens(true), cutlass, spyglass, bottle, tin,
+};
 
 /** the stand-in for an item id (a plain stick for ids without a builder) */
 export function buildPlaceholder(id: string): THREE.Group {

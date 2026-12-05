@@ -84,11 +84,11 @@ export class Lighthouse {
     return this.turns * TAU;
   }
   /** angle where the stair arrives at the watch-room floor */
-  private get aEnd() {
+  get aEnd() {
     return this.aStart + this.total;
   }
   /** the stair passes under the watch-room floor for this angle before its top (2.3 m of headroom) */
-  private get holeA() {
+  get holeA() {
     return 2.3 / ((this.galleryY - this.floorY) / this.total);
   }
 
@@ -549,9 +549,17 @@ export class Lighthouse {
     return true;
   }
 
+  /**
+   * A beam angle to stop the lamp on, or null to let it turn. The beam points along (cos angle, -sin angle) on the
+   * map (see bearingToBeamAngle in game/story.ts); the second beam points the opposite way.
+   */
+  hold: number | null = null;
+
   update(dt: number, night: number) {
     lighthouseU.on.value = THREE.MathUtils.smoothstep(night, 0.25, 0.7);
-    lighthouseU.angle.value += dt * 0.55;
+    if (this.hold === null) lighthouseU.angle.value += dt * 0.55;
+    // swing to the held angle the short way round, a little faster than the lamp turns
+    else lighthouseU.angle.value += THREE.MathUtils.clamp(angDiff(this.hold, lighthouseU.angle.value as number), -dt * 0.9, dt * 0.9);
     this.beam.rotation.set(0, lighthouseU.angle.value as number, -0.035);
     // drawn in the first frames by day too (prime), so its pipeline compiles behind the loading screen
     this.beam.visible = (lighthouseU.on.value as number) > 0.01 || this.prime > 0;

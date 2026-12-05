@@ -1,8 +1,8 @@
 # Credits
 
 Every third-party asset in this repository, with its author, source and license. All of them allow public use and
-redistribution in a public repository: CC0 1.0 (public domain dedication), MIT, or the SIL Open Font License 1.1
-(the one font). Files in `public/assets/` are
+redistribution in a public repository: CC0 1.0 (public domain dedication), CC BY 4.0 (six hunt models from Sketchfab,
+credited below), MIT, or the SIL Open Font License 1.1 (the one font). Files in `public/assets/` are
 optimized derivatives (resized, KTX2 / Ogg / meshopt re-encoded, albedo-normalized, tinted); the raw downloads are
 not in the repository (they live in `E:\tmp\island\raw\`).
 
@@ -78,6 +78,21 @@ Optimized by `tools/optimize-glb.ts` (meshopt geometry, KTX2 textures, simplific
 | Anthurium Botany 01 | Rob Tuytel (scanning), Rico Cilliers (modeling) | [anthurium_botany_01](https://polyhaven.com/a/anthurium_botany_01) | optimized for jungle ground cover (shipped, not placed yet in round 1) |
 | Lambis Shell | Kuutti Siitonen | [lambis_shell](https://polyhaven.com/a/lambis_shell) | optimized for beach clutter (shipped, not placed yet in round 1) |
 | Bananas | Alexander Shulha | [bananas](https://polyhaven.com/a/bananas) | optimized for village clutter (shipped, not placed yet in round 1) |
+
+## Hunt models (Sketchfab, CC0 1.0 and CC BY 4.0)
+
+Brought to the hunt's grip convention by `tools/prop-to-grip.ts` where noted, then optimized by
+`tools/optimize-glb.ts --maxtex 512 --noanim`. Changes made to the CC BY models: re-oriented, scaled, textures resized
+and re-encoded.
+
+| Asset | Author | License | Source | Used for |
+|---|---|---|---|---|
+| Spear - Low Poly Medieval, CC0 | Avramania | CC0 1.0 | [sketchfab.com/3d-models/spear-low-poly-medieval-cc0-bcf1b1abb4474731bd950c1ddd328912](https://sketchfab.com/3d-models/spear-low-poly-medieval-cc0-bcf1b1abb4474731bd950c1ddd328912) | the spear (`public/assets/hunt/spear.glb`) |
+| Quiver - Low Poly Medieval, CC0 | Avramania | CC0 1.0 | [sketchfab.com/3d-models/quiver-low-poly-medieval-cc0-342ed0ad05d24887abd9ec45857abc93](https://sketchfab.com/3d-models/quiver-low-poly-medieval-cc0-342ed0ad05d24887abd9ec45857abc93) | the quiver of arrows (`public/assets/hunt/quiver.glb`) |
+| Small round lowpoly Shields | goh1 | CC BY 4.0 | [sketchfab.com/3d-models/small-round-lowpoly-shields-3537ee74ae83457eb2012414715d8d98](https://sketchfab.com/3d-models/small-round-lowpoly-shields-3537ee74ae83457eb2012414715d8d98) | the shield (`public/assets/hunt/shield.glb`: the wooden one of the three, `prop-to-grip --disc`) |
+| Bamboo Fishing Rod | Total_Marginal | CC BY 4.0 | [sketchfab.com/3d-models/bamboo-fishing-rod-43d7c0540bb3468f837b23543882434e](https://sketchfab.com/3d-models/bamboo-fishing-rod-43d7c0540bb3468f837b23543882434e) | the fishing rod (`public/assets/hunt/rod.glb`, `prop-to-grip`) |
+| Cutlass | tonken | CC BY 4.0 | [sketchfab.com/3d-models/cutlass-50d3718f8f5a49afa4942a5a09035886](https://sketchfab.com/3d-models/cutlass-50d3718f8f5a49afa4942a5a09035886) | the captain's cutlass (`public/assets/hunt/cutlass.glb`, `prop-to-grip`) |
+| Old Spyglass | rynnytry | CC BY 4.0 | [sketchfab.com/3d-models/old-spyglass-5eab6c9792674c3596ddca138a010dfd](https://sketchfab.com/3d-models/old-spyglass-5eab6c9792674c3596ddca138a010dfd) | the spyglass (`public/assets/hunt/spyglass.glb`, `prop-to-grip`) |
 
 ## Round 2 asset sets made in Blender (`tools/blender/palms`, `jungle`, `rocks`)
 

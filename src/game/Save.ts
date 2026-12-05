@@ -1,32 +1,57 @@
 /**
- * The hunt's progress, kept in localStorage so a reload (or tomorrow) carries on. One browser, one hunt: each
+ * The hunt's and the story's progress, kept in localStorage so a reload (or tomorrow) carries on. One browser, one hunt: each
  * cousin's tablet has its own. Storage can be missing or full (private tabs), so every access is guarded and the
  * game simply plays without saving.
  */
 const KEY = 'island-hunt-v1';
 
+export type Difficulty = 'easy' | 'hard';
+
 export interface SaveData {
   /** shuffles which spot each item hides at */
   seed: number;
+  /** every hidden item picked up. Never shrinks: an item used up in a combination stays here, so it never hides again */
   found: string[];
   equipped: string | null;
   /** the getting-warmer chime */
   finder: boolean;
+  /** things with no hide spot that the player has been given or has made */
+  made: string[];
+  /** things used up by combining */
+  used: string[];
+  /** how many steps of the story are done */
+  step: number;
+  difficulty: Difficulty;
 }
 
 export function freshSave(): SaveData {
-  return { seed: Math.floor(Math.random() * 1e9), found: [], equipped: null, finder: true };
+  return { seed: Math.floor(Math.random() * 1e9), found: [], equipped: null, finder: true, made: [], used: [], step: 0, difficulty: 'easy' };
+}
+
+const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+
+/** a stored value back into a save, or null when it is not one. Fields a save from an older version lacks get defaults */
+export function parseSave(value: unknown): SaveData | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const d = value as Partial<SaveData>;
+  if (typeof d.seed !== 'number' || !Array.isArray(d.found)) return null;
+  return {
+    seed: d.seed,
+    found: strings(d.found),
+    equipped: typeof d.equipped === 'string' ? d.equipped : null,
+    finder: d.finder !== false,
+    made: strings(d.made),
+    used: strings(d.used),
+    step: typeof d.step === 'number' && d.step > 0 ? Math.floor(d.step) : 0,
+    difficulty: d.difficulty === 'hard' ? 'hard' : 'easy',
+  };
 }
 
 export function loadSave(): SaveData {
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const d = JSON.parse(raw) as Partial<SaveData>;
-      if (typeof d.seed === 'number' && Array.isArray(d.found)) {
-        return { seed: d.seed, found: d.found.filter((x) => typeof x === 'string'), equipped: d.equipped ?? null, finder: d.finder !== false };
-      }
-    }
+    const save = raw ? parseSave(JSON.parse(raw)) : null;
+    if (save) return save;
   } catch { /* no storage: play without it */ }
   return freshSave();
 }

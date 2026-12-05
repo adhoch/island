@@ -108,6 +108,29 @@ public/assets/            game assets (KTX2 textures, meshopt GLBs, Ogg audio)
   insects/frogs, rain, heavy rain, waterfall and stream positional, village chimes/chickens/creaks/gulls), thunder
   delayed by lightning distance, surface-specific footsteps, swim splashes; underwater muffling.
 
+## The hunt and the keeper's mystery (`src/game/`)
+
+* Data and rules are pure and run without a browser: `items.ts` (things, hide spots, recipes), `story.ts` (bearings,
+  places, the eleven steps and their text, the cipher), `rules.ts` (collect, combine, act on a step; each returns a
+  new save and a message), `Save.ts`. `scripts/check-mystery.ts` plays them.
+* `Game.ts` is the only part that touches the scene: it hides the things, builds every story prop and landmark once
+  in its constructor (`Landmarks.ts`; nothing is added later, so nothing compiles mid-game), and parks what is not in
+  play 200 m underground. No new lights: glows are emissive.
+* The story, in order: a bottle on the spawn beach; a carved stone where the trail leaves the beach; two halves of a
+  map (jungle trail, a tin floating at the foot of the falls) joined in the bag; a sighting on the lighthouse from
+  the stone above the falls; a sea chest in the village; a lens on the north cliffs; the keeper's book and the lamp
+  dial in the lighthouse watch room; at night, with ring and lens joined, the dial stops the beam on the skerry off
+  the village jetty, where the captain's locker ends it. Nothing can be failed, and nothing is timed.
+* Easy (default) gives one sentence and a picture per page, a helper arrow to the next step, and a one-sign dial.
+  Hard gives prose with bearings and paces, no help toward the story, and a three-word note in cipher that needs both
+  key halves joined. The setting is in the bag and can change at any time.
+* A save's `found` never shrinks (so nothing hides itself again); `made` and `used` record combining. The five
+  original weapons' spots and their seeded choice are as before, so old saves load.
+* Two benches (village fire, keeper's house) let the player rest until nightfall or sunrise: the only way the player
+  moves the clock.
+* The lamp room itself cannot be reached (no floor or ladder), so the dial is on a shelf in the watch room below it;
+  there is no walkable space behind the waterfall, so the tin floats in the pool.
+
 ## Asset pipeline
 
 * Raw downloads live in `E:\tmp\island\raw\` (never in git): Poly Haven textures and models, Freesound audio,

@@ -10,7 +10,7 @@ the ground.
 
 ![The fishing village at sunset, seen from the end of the jetty, under the game's title](docs/social-preview.jpg)
 
-**Play it: https://starknightt.github.io/island/**
+**Play it: https://adhoch.github.io/island/**
 
 It wants a desktop GPU, a keyboard and a mouse (a gamepad works too); Chrome or Edge with WebGPU gives the full
 picture. Browsers without WebGPU fall back to WebGL 2, with a still sea. It was built in Chrome on Windows and
@@ -20,7 +20,7 @@ return visit about 7.
 ## Running it locally
 
 ```
-git clone https://github.com/StarKnightt/island.git
+git clone https://github.com/adhoch/island.git
 cd island
 pnpm install
 pnpm dev        # http://127.0.0.1:5230/

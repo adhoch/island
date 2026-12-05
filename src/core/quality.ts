@@ -65,8 +65,12 @@ function guess(name: string): Preset {
   if (/rtx\s*(40[7-9]0|50[7-9]0|30[8-9]0)/.test(n)) return 'ultra';
   if (/rtx|rx\s*(6[6-9]|7[6-9])\d\d|arc\(tm\) a7/.test(n)) return 'high';
   if (/gtx|rx\s*\d{3,4}/.test(n)) return 'medium';
-  if (/intel|radeon\(tm\) graphics|vega|apple m1|adreno|mali/.test(n)) return 'low';
-  return 'high';
+  if (/intel|radeon\(tm\) graphics|vega|apple m1|adreno|mali|powervr|apple gpu|apple a\d/.test(n)) return 'low';
+  if (/apple m\d/.test(n)) return 'medium';
+  // a phone or tablet whose GPU hides its name
+  if (typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches) return 'low';
+  // an unknown GPU is more often a modest one than a gaming card
+  return 'medium';
 }
 
 export const gpuName = cleanGpuName(webglRendererName());

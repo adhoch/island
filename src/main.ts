@@ -34,6 +34,8 @@ import { Birds } from './world/Birds';
 import { Weather } from './sky/Weather';
 import { AudioSystem } from './audio/Audio';
 import { mark, timeline } from './core/timeline';
+import { Game } from './game/Game';
+import { adaptiveScale } from './core/adaptive';
 
 /** diagnostics: ?skip=terrain,ocean,oceansim,river,village,lighthouse,veg,canopy leaves those systems out */
 const skip = new Set((new URLSearchParams(location.search).get('skip') ?? '').split(','));
@@ -205,6 +207,9 @@ async function boot() {
 
   engine.setupPost();
   const hud = new Hud(params.hud);
+  const game = new Game({ scene, camera, hf, colliders, player, input, audio });
+  if (!params.test) engine.addUpdater(adaptiveScale(engine));
+  ctx.game = game;
   const dbg = new DebugOverlay({
     adapter: gpuName || engine.adapterInfo.description || engine.adapterInfo.vendor || 'unknown GPU',
     backend: engine.backendName,
@@ -291,6 +296,7 @@ async function boot() {
     lighthouse.update(dt, tod.night);
     birds.update(t, tod.night, camera.position);
     hud.update(dt, player.pos.x, player.pos.z, tod.hour, weather.kind);
+    game.update(dt, t, !photo);
     dbg.update(dt);
     vegU.sunColor.value.copy(sunLight.color).multiplyScalar(sunLight.intensity);
     // (with two cascades the far one renders every other frame; with three, the turn-taking above already covers it:

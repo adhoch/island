@@ -1,8 +1,9 @@
 /**
- * Keyboard, mouse (pointer lock) and gamepad, merged into one intent per frame: a move vector relative to the
+ * Keyboard, mouse (pointer lock), gamepad and touch, merged into one intent per frame: a move vector relative to the
  * camera, look deltas, and buttons (sprint, jump, crouch, photo mode, free camera).
  */
 import { params } from '../core/params';
+import { TouchControls } from './Touch';
 
 export interface Intent {
   moveX: number;
@@ -30,9 +31,11 @@ export class Input {
   scripted: { t: number; intent: Partial<Intent> } | null = null;
   readonly canvas: HTMLCanvasElement;
   sensitivity = 0.0022;
+  readonly touch: TouchControls;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
+    this.touch = new TouchControls(canvas, (code) => this.pressed.add(code));
     window.addEventListener('keydown', (e) => {
       if (e.repeat) return;
       this.keys.add(e.code);
@@ -42,7 +45,7 @@ export class Input {
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.keys.clear());
     canvas.addEventListener('click', () => {
-      if (!params.test && document.pointerLockElement !== canvas) canvas.requestPointerLock?.();
+      if (!params.test && !this.touch.active && document.pointerLockElement !== canvas) canvas.requestPointerLock?.();
     });
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === canvas;
@@ -86,6 +89,13 @@ export class Input {
       this.padJump = !!gp.buttons[0]?.pressed;
       up += (gp.buttons[5]?.value ?? 0) - (gp.buttons[4]?.value ?? 0);
     }
+    // touch
+    const tc = this.touch.read();
+    mx += tc.moveX;
+    my += tc.moveY;
+    lx += tc.lookX;
+    ly += tc.lookY;
+    if (tc.sprint) sprint = true;
     this.mdx = 0;
     this.mdy = 0;
     const zoom = this.wheel;

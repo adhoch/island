@@ -126,6 +126,32 @@ public/assets/            game assets (KTX2 textures, meshopt GLBs, Ogg audio)
   key halves joined. The setting is in the bag and can change at any time.
 * A save's `found` never shrinks (so nothing hides itself again); `made` and `used` record combining. The five
   original weapons' spots and their seeded choice are as before, so old saves load.
+
+### The raft, the spyglass and the torch
+
+* Data in `voyage.ts` (moorings, marks, the chest, speeds), rules in `rules.ts` (`bringRaft`, `seeMark`, `openChest`).
+  The raft is made in the bag: logs + rope make a hull, plank + handle a paddle, hull + paddle the raft.
+* Riding is not a moving platform. While `Player.ride` is set the player copies the raft's pose each frame and skips
+  its own movement; `Game.sail` moves the raft (`Raft.steer`). With `ride` null the player code runs as before
+  (the walk's motion check holds this to 0.01 m).
+* The raft may only be where `Raft.canFloat` says: open sea under its middle and eight rim points (bed at least 0.6 m
+  down, inside the world's 1000 m edge), outside every collider, not under a walkable deck, clear of moored boats.
+  The collider test is `Colliders.overlaps`, not `resolve`: `resolve` looks only in the point's own 16 m cell and
+  obstacles are bucketed 0.6 m past their extent, which is right for the 0.32 m walker and wrong for the 1.3 m raft.
+  Blocked ahead, it tries a few angles to either side, so it slides along a shore instead of sticking. It cannot sink
+  or be lost: E at any red-and-white mooring post brings it there, and after a reload the raft is at its last saved berth (the player starts at the spawn beach, as always).
+* The spyglass (R, or the Look button) narrows the follow camera to 12 degrees from the player's eye and hides the
+  player (render layer 31, so nothing is rebuilt). It closes when the spyglass leaves the hand, the bag opens, or the
+  camera leaves follow mode.
+* The torch glow is one additive disc on the ground, shown at night when the torch is held on foot. It is not a
+  light: the light set never changes at runtime.
+* The captain's marks: three far ones recorded only when aimed at through the spyglass with nothing in the way (the
+  terrain and the colliders are tested, not the trees), two near ones painted in a colour that shows only at night
+  and recorded only with the torch held beside them. The sea-stack mark cannot be seen from the island through the
+  forest: it is looked at from the raft. All five open the chest on the palm islet, which gives the sail (9 m/s
+  against 6).
+* Known limit: trees do not hide a far mark from the rule, so a mark can be recorded through foliage. The boards are
+  large and turned to face the place they are meant to be seen from.
 * Two benches (village fire, keeper's house) let the player rest until nightfall or sunrise: the only way the player
   moves the clock.
 * The lamp room itself cannot be reached (no floor or ladder), so the dial is on a shelf in the watch room below it;

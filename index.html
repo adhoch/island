@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <title>Island</title>
     <link rel="icon" href="data:," />
     <meta name="description" content="An open-world tropical island in the browser: beach, jungle, waterfall, fishing village and a lighthouse on the peak." />
@@ -17,7 +17,10 @@
     <link rel="preload" href="/loader/island-title.woff2" as="font" type="font/woff2" crossorigin />
     <style>
       @font-face { font-family: "Island Title"; src: url("/loader/island-title.woff2") format("woff2"); font-display: swap; }
-      html, body { margin: 0; height: 100%; background: #0d0a08; overflow: hidden; }
+      /* a game, not a page: no pinch or double-tap zoom, no rubber-band scroll, no text selection or size change on rotation
+         (touch-action allows panning so the bag can still scroll; the canvas and the buttons set their own) */
+      html, body { margin: 0; height: 100%; background: #0d0a08; overflow: hidden; touch-action: pan-x pan-y; overscroll-behavior: none;
+        -webkit-text-size-adjust: 100%; text-size-adjust: 100%; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
       canvas { display: block; }
       #loading {
         --ivory: #f6efe2; --ease-out: cubic-bezier(0.23, 1, 0.32, 1);

@@ -199,6 +199,12 @@ export class Engine {
     this.renderer.info.autoReset = false;
     container.appendChild(this.renderer.domElement);
     window.addEventListener('resize', () => this.resize());
+    // a tablet turned round: Safari can report the old size when the event fires, so look again once it has settled
+    window.addEventListener('orientationchange', () => {
+      this.resize();
+      setTimeout(() => this.resize(), 350);
+    });
+    window.visualViewport?.addEventListener('resize', () => this.resize());
   }
 
   get backendName(): string {

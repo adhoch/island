@@ -1,7 +1,9 @@
 /**
  * The places the keeper's log leads to, built once from the building kit: two carved marker stones, the sea chest in
  * the village's open house, the signal stand on the north cliffs, the shelf with the keeper's book and the lamp dial
- * in the lighthouse watch room, the captain's driftwood shelter on the skerry, and two benches to rest on.
+ * in the lighthouse watch room, the captain's driftwood shelter on the skerry, and two benches to rest on. And for the
+ * raft and the captain's marks: mooring posts, the captain's chest, three far marks on boards and two near marks in
+ * a paint that only torchlight shows.
  *
  * Everything is made in the constructor and never again, so the boot-time shader priming covers it, and nothing here
  * is a light: the dial's glow is an emissive material.
@@ -13,6 +15,7 @@ import type { Lighthouse } from '../world/Lighthouse';
 import { KitBuilder, box, cylinder, flat, pbr } from '../world/kit';
 import { LIGHTHOUSE } from '../world/layout';
 import { PLACES, RESTS, type V2 } from './story';
+import { CHEST, MARKS, MOORINGS } from './voyage';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
@@ -32,17 +35,30 @@ export class Landmarks {
   private brass = flat([0.79, 0.64, 0.23], 0.3, 0.9);
   private dark = flat([0.1, 0.08, 0.06], 0.9);
   private paper = flat([0.94, 0.89, 0.75], 0.9);
+  private red = flat([0.72, 0.1, 0.07], 0.8);
+  /** the near marks' paint: nothing by day, glowing by torchlight (see lightMarks) */
+  private paint = new THREE.MeshBasicNodeMaterial();
 
   constructor(private hf: Heightfield, private colliders: Colliders, lighthouse: Lighthouse) {
     this.group.name = 'landmarks';
     this.markerStone('stone1', PLACES.stone1.at, 0.5);
     this.markerStone('stone2', PLACES.stone2.at, -0.9);
-    this.seaChest(PLACES.chest.at);
+    this.seaChest('chest', PLACES.chest.at);
     this.signalStand(PLACES.signalStand.at);
     this.shelter(PLACES.shelter.at);
     this.bench(RESTS[0].id, RESTS[0].at, 0.4);
     this.bench(RESTS[1].id, RESTS[1].at, -0.8);
     this.watchRoom(lighthouse);
+    for (const mooring of MOORINGS) this.mooringPost(mooring.id, mooring.at);
+    this.seaChest('captainChest', CHEST.at);
+    this.paint.transparent = true;
+    this.paint.depthWrite = false;
+    this.paint.fog = false;
+    this.paint.polygonOffset = true;
+    this.paint.polygonOffsetFactor = -2;
+    this.paint.polygonOffsetUnits = -4;
+    this.lightMarks(0);
+    this.marks(lighthouse);
     this.kit.build(this.group);
   }
 
@@ -62,14 +78,14 @@ export class Landmarks {
     this.points.set(id, V(x, y, z));
   }
 
-  private seaChest([x, z]: V2) {
+  private seaChest(id: string, [x, z]: V2) {
     const y = this.ground(x, z);
     this.kit.add(this.planks, box(0.95, 0.5, 0.55, V(x, y + 0.25, z), [0, 0.3, 0], 1));
     this.kit.add(this.planks, cylinder(0.275, 0.275, 0.95, V(x, y + 0.5, z), [0, 0.3, Math.PI / 2], 10, 1, 0.85));
     for (const along of [-0.34, 0.34]) this.kit.add(this.iron, box(0.06, 0.56, 0.58, V(x + Math.cos(0.3) * along, y + 0.27, z - Math.sin(0.3) * along), [0, 0.3, 0], 1));
     this.kit.add(this.brass, box(0.1, 0.12, 0.04, V(x + Math.sin(0.3) * 0.28, y + 0.42, z + Math.cos(0.3) * 0.28), [0, 0.3, 0]));
     this.colliders.box(x, z, 0.5, 0.3, -0.3, y - 1, y + 0.8);
-    this.points.set('chest', V(x, y, z));
+    this.points.set(id, V(x, y, z));
   }
 
   /** a stone plinth with an iron post and an empty bracket: the lens rested here */
@@ -95,6 +111,62 @@ export class Landmarks {
     this.kit.add(this.iron, box(0.94, 0.06, 0.54, V(x, y + 0.46, z - 0.5), [0, 0, 0], 1));
     this.colliders.box(x, z - 0.5, 0.47, 0.27, 0, y - 1, y + 0.6);
     this.points.set('shelter', V(x, y, z - 0.5));
+  }
+
+  /** a stout post at the water's edge with a turn of rope round it */
+  private mooringPost(id: string, [x, z]: V2) {
+    const y = Math.max(this.ground(x, z), 0);
+    this.kit.add(this.wood, cylinder(0.1, 0.13, 2.4, V(x, y + 0.2, z), [0, 0, 0], 8, 1, 0.8));
+    this.kit.add(this.paper, cylinder(0.15, 0.15, 0.16, V(x, y + 1.05, z), [0, 0, 0], 10));
+    this.kit.add(this.red, cylinder(0.12, 0.12, 0.12, V(x, y + 1.42, z), [0, 0, 0], 8));
+    this.colliders.circle(x, z, 0.16, y - 3, y + 1.5);
+    this.points.set(id, V(x, y, z));
+  }
+
+  /** a white board with a red cross, on a post: seen from far off it is a speck, through the spyglass it is plain */
+  private board(id: string, x: number, y: number, z: number, turn: number, post: number, size = 1.5, backed = false) {
+    this.boards.set(id, { x: Math.sin(turn), z: Math.cos(turn), backed });
+    if (post > 0) this.kit.add(this.wood, cylinder(0.06 * size, 0.08 * size, post, V(x, y - post / 2, z), [0, 0, 0], 6, 1, 0.8));
+    this.kit.add(this.paper, box(size, size, 0.06, V(x, y, z), [0, turn, 0]));
+    for (const lean of [-Math.PI / 4, Math.PI / 4]) this.kit.add(this.red, box(size * 1.13, size * 0.2, 0.1, V(x, y, z), [0, turn, lean]));
+    this.points.set(id, V(x, y, z));
+  }
+
+  /** which way each far mark's board faces (a unit vector on the ground); `backed`: something solid stands behind it, so only its front shows */
+  readonly boards = new Map<string, { x: number; z: number; backed: boolean }>();
+
+  /** the captain's five marks (voyage.ts MARKS): boards for the far ones, torch paint for the near ones */
+  private marks(lighthouse: Lighthouse) {
+    for (const mark of MARKS) {
+      const [x, z] = mark.at;
+      if (mark.id === 'towerMark') {
+        // on the gallery rail, a quarter turn round from the gallery door (the west side is kept clear: the view of the stack)
+        const angle = lighthouse.galleryDoorA + Math.PI / 2;
+        const ux = Math.cos(angle), uz = Math.sin(angle);
+        this.board(mark.id, x + ux * 3.3, lighthouse.galleryY + 2.1, z + uz * 3.3, Math.atan2(ux, uz), 2.1, 1.5, true);
+      } else if (mark.kind === 'far') {
+        const { size, seenFrom } = mark.board ?? { size: 1.5, seenFrom: [0, 0] as V2 };
+        this.board(mark.id, x, this.hf.height(x, z) + mark.height, z, Math.atan2(seenFrom[0] - x, seenFrom[1] - z), Math.min(mark.height, 6), size);
+      }
+      else if (mark.id === 'houseMark') {
+        const { at, out } = lighthouse.keeperWall;
+        const face = V(at.x + out[0] * 0.03, at.y + 1.25, at.z + out[1] * 0.03);
+        const turn = Math.atan2(out[0], out[1]);
+        for (const lean of [-Math.PI / 4, Math.PI / 4]) this.kit.add(this.paint, box(0.8, 0.13, 0.02, face, [0, turn, lean]));
+        this.points.set(mark.id, V(at.x + out[0] * 1.2, at.y - 0.35, at.z + out[1] * 1.2));
+      } else {
+        // painted on the deck (or the ground) underfoot
+        const y = Math.max(this.hf.height(x, z), this.colliders.surfaceAt(x, z, 1e9)?.y ?? -1e9);
+        for (const lean of [-Math.PI / 4, Math.PI / 4]) this.kit.add(this.paint, box(0.9, 0.02, 0.14, V(x, y + 0.02, z), [0, lean, 0]));
+        this.points.set(mark.id, V(x, y, z));
+      }
+    }
+  }
+
+  /** how brightly the near marks' paint shows: 0 by day and without the torch */
+  lightMarks(level: number) {
+    this.paint.opacity = level > 0 ? 1 : 0;
+    this.paint.color.setRGB(1.0 * level, 0.72 * level, 0.3 * level);
   }
 
   private bench(id: string, [x, z]: V2, turn: number) {

@@ -10,9 +10,11 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { ITEMS, MADE, RECIPES, HIDDEN_WEAPONS, ORIGINAL_ITEMS, has, kindOf, pickSpots, thing } from '../src/game/items';
 import { freshSave, parseSave, type Difficulty, type SaveData } from '../src/game/Save';
-import { actStep, collectItem, combine, helperPlace, nextStep, storyDone, type ActContext } from '../src/game/rules';
+import { actStep, bringRaft, collectItem, combine, helperPlace, nextStep, openChest, seeMark, storyDone, type ActContext } from '../src/game/rules';
+import { CHEST, MARKS, MOORINGS, NIGHT_FOR_TORCH, RAFT_SPEED, isSea } from '../src/game/voyage';
+import { TOUCH_BUTTONS } from '../src/player/Touch';
 import {
-  DIAL, KEY_HALVES, NOTE, PLACES, RESTS, SIGHT_BEARING, SIGNS, SKERRY_BEARING, STEPS, bearing, bearingToBeamAngle, compassPoint,
+  DIAL, KEY_HALVES, MESSAGES, NOTE, PLACES, RESTS, SIGHT_BEARING, SIGNS, SKERRY_BEARING, STEPS, bearing, bearingToBeamAngle, compassPoint,
   decode, distance, entryText, headingToBearing, pictureClue, pointBearing, pointName, type V2,
 } from '../src/game/story';
 import { ISLETS, LIGHTHOUSE } from '../src/world/layout';
@@ -79,7 +81,7 @@ criterion('S2', (problems) => {
 
 // ---- S3: every thing obtainable, every recipe makeable, a wrong pair changes nothing, places clear of hide spots
 criterion('S3', (problems) => {
-  const given = new Set(STEPS.flatMap((step) => step.gives));
+  const given = new Set([...STEPS.flatMap((step) => step.gives), ...CHEST.gives]);
   const outputs = new Set(RECIPES.map((recipe) => recipe.output));
   const hidden = new Set(ITEMS.map((item) => item.id));
   for (const made of MADE) if (!given.has(made.id) && !outputs.has(made.id)) problems.push(`${made.id} is neither given by a step nor made by a recipe`);
@@ -272,5 +274,168 @@ criterion('S14', (problems) => {
   for (const source of gameSources) if (/createElement\(\s*['"](input|textarea)['"]/.test(source.text) || /<(input|textarea)\b/.test(source.text)) problems.push(`${source.name} creates a text field`);
   return `${codes.size} key codes compared (${[...codes].join(', ')}), each with a touch button; no text field in src/game`;
 });
+
+// ---- S21: a raft can be made from things found on the island; moorings and new spots keep their distances
+criterion('S21', (problems) => {
+  const hidden = new Set(ITEMS.map((item) => item.id));
+  const outputs = new Map(RECIPES.map((recipe) => [recipe.output, recipe]));
+  const uses = new Map<string, number>();
+  for (const recipe of RECIPES) for (const input of recipe.inputs) uses.set(input, (uses.get(input) ?? 0) + 1);
+  for (const [id, count] of uses) if (count > 1) problems.push(`${id} is an input of ${count} recipes`);
+  if (RECIPES.filter((recipe) => recipe.output === 'raft').length !== 1) problems.push('there is not exactly one recipe for the raft');
+  // what must be found to make the raft
+  const needs = (id: string): string[] => {
+    const recipe = outputs.get(id);
+    if (recipe) return recipe.inputs.flatMap(needs);
+    if (!hidden.has(id)) problems.push(`${id} is neither hidden nor made`);
+    return [id];
+  };
+  const parts = needs('raft');
+  let save = start('easy');
+  for (const id of parts) save = collectItem(save, id).save;
+  const order: string[] = [];
+  for (let guard = 0; guard < 10 && !has(save).includes('raft'); guard++) {
+    const recipe = RECIPES.find((entry) => entry.inputs.every((input) => has(save).includes(input)) && needs(entry.output).every((id) => parts.includes(id)));
+    if (!recipe) break;
+    save = combine(save, recipe.inputs[0], recipe.inputs[1]).save;
+    order.push(recipe.output);
+  }
+  if (!has(save).includes('raft')) problems.push(`collecting ${parts.join(', ')} and combining did not make a raft`);
+  if (save.step !== 0) problems.push('making the raft moved the story');
+  if (parts.some((id) => has(save).includes(id))) problems.push('a raft part is still in the bag after the raft is made');
+  // distances (C12)
+  const spots = ITEMS.flatMap((item) => item.spots.map((spot) => ({ id: item.id, at: spot.at as V2 })));
+  const fixed = [...Object.entries(PLACES).filter(([, place]) => !('watchRoom' in place)).map(([id, place]) => ({ id, at: place.at as V2 })), ...RESTS];
+  let spotClear = Infinity;
+  const places = Object.entries(PLACES).filter(([, place]) => !('watchRoom' in place)).map(([id, place]) => ({ id, at: place.at as V2 }));
+  const others = [...MARKS.filter((mark) => mark.kind === 'near'), { id: 'the chest', at: CHEST.at }];
+  const smallest = (group: { id: string; at: V2 }[], what: string) => {
+    let least = Infinity;
+    for (const mooring of MOORINGS) {
+      for (const other of group) {
+        const d = distance(mooring.at, other.at);
+        least = Math.min(least, d);
+        if (d < 6) problems.push(`${mooring.id} is ${d.toFixed(1)} m from ${what} ${other.id} (needs 6 m)`);
+      }
+    }
+    return least;
+  };
+  const toSpot = smallest(spots, 'a hide spot of'), toPlace = smallest(places, 'the story place'), toBench = smallest(RESTS, 'the bench'), toOther = smallest(others, 'the near mark or chest');
+  const added = ITEMS.slice(ITEMS.findIndex((item) => item.id === 'logs'));
+  for (const item of added) {
+    for (const spot of item.spots) {
+      for (const other of [...spots.filter((entry) => entry.id !== item.id), ...fixed, { id: 'the chest', at: CHEST.at }]) {
+        const d = distance(spot.at as V2, other.at);
+        spotClear = Math.min(spotClear, d);
+        if (d < 6) problems.push(`${item.id} spot ${spot.at} is ${d.toFixed(1)} m from ${other.id} (needs 6 m)`);
+      }
+    }
+  }
+  for (const spot of spots) if (distance(CHEST.at, spot.at) < 6) problems.push(`the chest is under 6 m from a ${spot.id} spot`);
+  return `each raft part is hidden on the island (${parts.map((id) => `${id}: ${ITEMS.find((item) => item.id === id)!.spots.length} spots`).join(', ')}); no id is an input of two recipes; the recipes lead to exactly one raft (${order.join(' > ')}); smallest distance from a mooring to a hide spot ${toSpot.toFixed(1)} m, to a story place ${toPlace.toFixed(1)} m, to a bench ${toBench.toFixed(1)} m, to a near mark or the chest ${toOther.toFixed(1)} m (each needs 6 m); new hide spots at least ${spotClear.toFixed(1)} m from every other item's spot, story place and bench`;
+});
+
+// ---- S25: far marks need the spyglass, near marks the torch after dark
+criterion('S25', (problems) => {
+  const blank = start('easy');
+  const cases: string[] = [];
+  for (const mark of MARKS) {
+    const right = mark.kind === 'far' ? { scoped: true, torch: false, night: 0 } : { scoped: false, torch: true, night: NIGHT_FOR_TORCH };
+    const wrong = mark.kind === 'far'
+      ? [{ scoped: false, torch: true, night: 1 }, { scoped: false, torch: false, night: 0 }]
+      : [{ scoped: true, torch: false, night: 1 }, { scoped: false, torch: true, night: 0 }, { scoped: false, torch: true, night: NIGHT_FOR_TORCH - 0.01 }, { scoped: false, torch: false, night: 1 }];
+    for (const context of wrong) if (seeMark(blank, mark.id, context).save !== blank) problems.push(`${mark.id} was recorded with ${JSON.stringify(context)}`);
+    const seen = seeMark(blank, mark.id, right);
+    if (!seen.ok || seen.save.marks.join() !== mark.id) problems.push(`${mark.id} was not recorded with ${JSON.stringify(right)}`);
+    else if (seeMark(seen.save, mark.id, right).save !== seen.save) problems.push(`${mark.id} was recorded twice`);
+    if (!mark.hint) problems.push(`${mark.id} has no hint`);
+    cases.push(mark.kind === 'far'
+      ? `${mark.id} (far): recorded through the scope; not recorded unaided from the same place, with or without the torch`
+      : `${mark.id} (near): recorded with the torch at night ${NIGHT_FOR_TORCH}; not recorded by day (night 0), without the torch (night 1), through the scope (night 1), or with the torch at night ${NIGHT_FOR_TORCH - 0.01}`);
+  }
+  if (seeMark(blank, 'nothing', { scoped: true, torch: true, night: 1 }).save !== blank) problems.push('an unknown mark was recorded');
+  const kinds = MARKS.map((mark) => mark.kind);
+  if (MARKS.length !== 5 || kinds.filter((kind) => kind === 'far').length !== 3) problems.push('there are not three far marks and two near marks');
+  return `${cases.join('; ')}; the threshold: night exactly ${NIGHT_FOR_TORCH} records, night ${NIGHT_FOR_TORCH - 0.01} does not`;
+});
+
+// ---- S27: the chest opens after five marks and gives the sail
+criterion('S27', (problems) => {
+  let save = start('easy');
+  const context = { scoped: true, torch: true, night: 1 };
+  for (const mark of MARKS.slice(0, 4)) save = seeMark(save, mark.id, context).save;
+  const early = openChest(save);
+  if (early.save !== save || early.message !== 'chestLocked') problems.push('the chest did not refuse with four marks');
+  save = seeMark(save, MARKS[4].id, context).save;
+  const opened = openChest(save);
+  if (!opened.ok || opened.gave.join() !== 'sail' || !has(opened.save).includes('sail')) problems.push('the chest did not give the sail after five marks');
+  const again = openChest(opened.save);
+  if (again.save !== opened.save || again.message !== 'chestEmpty') problems.push('the chest opened twice');
+  if (!thing('sail')) problems.push('the sail is not a thing');
+  if (RAFT_SPEED.plain !== 6 || RAFT_SPEED.sail !== 9) problems.push('raft speeds are not 6 and 9 m/s');
+  return `with four marks the chest stays shut and says "${MESSAGES[early.message!]}"; with five it opens and gives the ${opened.gave.join()}; a second opening gives nothing ("${MESSAGES[again.message!]}"); raft speeds in the data ${RAFT_SPEED.plain} and ${RAFT_SPEED.sail} m/s`;
+});
+
+// ---- S29: every game key has a touch button, and the buttons fit a small landscape phone
+criterion('S29', (problems) => {
+  const codes = new Set(gameSources.flatMap((source) => [...source.text.matchAll(/input\.hit\('([A-Za-z0-9]+)'\)/g)].map((match) => match[1])));
+  const buttons = new Map(TOUCH_BUTTONS.map((button) => [button.code, button]));
+  for (const code of codes) if (!buttons.has(code)) problems.push(`${code} has no touch button`);
+  if (!buttons.has('KeyR')) problems.push('there is no Look button');
+  const WIDTH = 640, HEIGHT = 360;
+  const boxes = TOUCH_BUTTONS.map((button) => ({ label: button.label, x: WIDTH - button.right, y: HEIGHT - button.bottom, r: button.size / 2 }));
+  let gap = Infinity, left = Infinity;
+  for (const b of boxes) {
+    left = Math.min(left, b.x - b.r);
+    if (b.x - b.r < WIDTH * 0.45 || b.x + b.r > WIDTH || b.y - b.r < 0 || b.y + b.r > HEIGHT) problems.push(`${b.label} does not lie inside the right part of a ${WIDTH}x${HEIGHT} screen`);
+    for (const other of boxes) {
+      if (other === b) continue;
+      const d = Math.hypot(b.x - other.x, b.y - other.y) - b.r - other.r;
+      gap = Math.min(gap, d);
+      if (d < 0) problems.push(`${b.label} overlaps ${other.label} by ${(-d).toFixed(1)} px`);
+    }
+  }
+  return `${codes.size} key codes read by the game, each with a touch button (${[...codes].map((code) => `${code} > ${buttons.get(code)?.label}`).join(', ')}), none unmapped; at ${WIDTH}x${HEIGHT} all ${boxes.length} buttons (${boxes.map((b) => b.label).join(', ')}) lie wholly inside the viewport, the leftmost edge at x ${left.toFixed(0)} px is right of the stick's 45% line at ${(WIDTH * 0.45).toFixed(0)} px, and no two overlap (smallest gap ${gap.toFixed(1)} px)`;
+});
+
+// ---- S32: saves from before the raft load with no raft and no marks
+{
+  const fresh = freshSave();
+  criterion('S32', (problems) => {
+    const stored = { seed: 5, found: ['sword'], equipped: 'sword', finder: false };
+    const loaded = parseSave(JSON.parse(JSON.stringify(stored)));
+    if (!loaded) problems.push('the first-hunt shape did not load');
+    else {
+      if (loaded.raftAt !== null || loaded.marks.length) problems.push('the first-hunt shape loaded with a raft or marks');
+      if (loaded.seed !== 5 || loaded.found.join() !== 'sword' || loaded.equipped !== 'sword' || loaded.finder !== false) problems.push('the first-hunt shape lost a field');
+    }
+    return '(the shape before the keeper\'s log: seed, found, equipped, finder) loads with raftAt null and marks empty; seed, found, equipped and finder compare equal to what was stored';
+  });
+  criterion('S32', (problems) => {
+    const stored = { seed: 6, found: ['sword', 'stick'], equipped: null, finder: true, made: ['map', 'tornLeft'], used: ['tornLeft'], step: 5, difficulty: 'hard' };
+    const loaded = parseSave(JSON.parse(JSON.stringify(stored)));
+    if (!loaded) problems.push('the keeper\'s-log shape did not load');
+    else {
+      if (loaded.raftAt !== null || loaded.marks.length) problems.push('the keeper\'s-log shape loaded with a raft or marks');
+      const { raftAt: _raftAt, marks: _marks, ...rest } = loaded;
+      if (JSON.stringify(rest) !== JSON.stringify(stored)) problems.push(`the keeper's-log shape changed: ${JSON.stringify(rest)}`);
+    }
+    return '(the shape at 69a77b9: seed, found, equipped, finder, made, used, step, difficulty) loads with raftAt null and marks empty; all eight other fields compare equal to what was stored';
+  });
+  criterion('S32', (problems) => {
+    if (fresh.raftAt !== null || fresh.marks.length || has(fresh).length || has(fresh).includes('raft') || has(fresh).includes('sail')) problems.push('a fresh save is not empty');
+    const kept = parseSave(JSON.parse(JSON.stringify({ ...fresh, raftAt: [1, 2, 3], marks: ['stackMark'] })));
+    if (kept?.raftAt?.join() !== '1,2,3' || kept.marks.join() !== 'stackMark') problems.push('a raft position and marks did not survive a save and load');
+    const bad = parseSave(JSON.parse(JSON.stringify({ ...fresh, raftAt: [1, 'x'], marks: 'no' })));
+    if (bad?.raftAt !== null || bad.marks.length) problems.push('a damaged raft position or marks list was kept');
+    const none = bringRaft(fresh, MOORINGS[0].id);
+    if (none.save !== fresh || none.message !== 'noRaft') problems.push('a mooring gave a raft to a player without one');
+    const withRaft = bringRaft({ ...fresh, made: ['raft'] }, MOORINGS[0].id);
+    if (withRaft.save.raftAt?.join() !== MOORINGS[0].berth.join()) problems.push('a mooring did not bring the raft to its berth');
+    if (isSea(-2, 0, 0, 0) !== true || isSea(-0.5, 0, 0, 0) || isSea(-2, 38, 0, 0) || isSea(-2, 0, 1001, 0)) problems.push('isSea is wrong at an edge');
+    if (RECIPES.some((recipe) => recipe.inputs.includes('spyglass'))) problems.push('a recipe uses up the spyglass');
+    return '(a fresh save) has no raft, no sail and no marks (raftAt null, marks empty, an empty bag); a raft position and marks survive a save and load, a damaged value falls back to none; a mooring gives nothing to a player with no raft; no recipe takes the spyglass';
+  });
+}
 
 process.exit(failed ? 1 : 0);

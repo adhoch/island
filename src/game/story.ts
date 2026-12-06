@@ -294,6 +294,11 @@ export const MESSAGES = {
   needNight: 'The lens is in. The lamp is only lit after dark: come back at night, or rest on the bench by the keeper\'s house.',
   chooseDial: 'Set the dial.',
   wrongPoint: 'The light swings round and shows only open sea. Try another setting.',
+  noRaft: 'A mooring post, for tying up a raft. You have no raft yet.',
+  raftHere: 'Your raft is already here.',
+  deepWater: 'The water is too deep to step off here. Sail closer to the shore.',
+  chestLocked: "The lid will not move. Five small pictures are carved on it: the captain's five marks.",
+  chestEmpty: 'The chest is empty now.',
 };
 
 export type MessageId = keyof typeof MESSAGES;

@@ -231,7 +231,9 @@ time), `--dev`. About 230 ms a frame on the RTX 4060.
 ```
 pnpm check:mystery                                             # the story's data and rules, no browser (seconds)
 pnpm build
-pnpm walk:mystery --out <folder>                               # the story played in the running game (about 4 minutes)
+pnpm walk:mystery --out <folder>                               # the story, the motion check and the raft, in the running game (about 7 minutes)
+pnpm walk:mystery --out <folder> --only motion                 # only the walk / sprint / jump / swim comparison
+pnpm walk:mystery --out <folder> --only raft                   # only the raft, the spyglass, the torch and the marks (about 3 minutes)
 pnpm walk:mystery --out <folder> --smoke                       # only: does it boot with a story state
 ```
 
@@ -247,6 +249,16 @@ beamHeld }`: `hidden` the things still lying about with their positions; `bag` w
 less what was used up); `step` the story steps done and `next` the id of the one waiting (`null` when `done`);
 `places` and `rests` the world positions of the story's landmarks and the rest benches; `beamHeld` whether the
 lighthouse beam is standing still on its bearing. The save is `localStorage['island-hunt-v1']`.
+
+For the raft and the tools it also returns `sailing` (the player is riding), `raft` (where the raft floats, `null`
+when it is not in the water), `raftAt` (the saved berth), `marks` (the captain's marks recorded), `scoped` (the
+spyglass is up), `glow` (the torch glow is lit), and the positions `moorings`, `markPlaces` and `captainChest`.
+
+The walk's motion check plays a scripted walk, sprint, jump and swim in fixed steps (`__island.manual(true)`,
+`__island.act('run', seconds, yaw)`) and compares where the player and the camera end with a recording
+(`.claude/workplans/evidence/raft-and-working-tools/baseline-motion.json`, made with `--record-motion <file>`). Record it again only when player movement is meant
+to change. The raft section checks that each far mark's red cross really is in the middle of the spyglass picture
+(`scope-on-<mark>.png`), not only that the game recorded it.
 
 ### Development captures
 

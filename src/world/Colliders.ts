@@ -130,8 +130,28 @@ export class Colliders {
     this.hitRound = false;
     const b = this.grid.get(this.key(Math.floor(p.x / CELL), Math.floor(p.z / CELL)));
     if (!b) return false;
+    return this.push(b.obs, p, r);
+  }
+
+  private probe = new THREE.Vector3();
+
+  /** whether a circle of any radius r at (x, z), feet height y, touches an obstacle. Unlike `resolve` it looks in
+   * every cell the circle reaches, so it holds for circles wider than the buckets' padding */
+  overlaps(x: number, y: number, z: number, r: number) {
+    const round = this.hitRound;
     let hit = false;
-    for (const o of b.obs) {
+    for (let i = Math.floor((x - r) / CELL); i <= Math.floor((x + r) / CELL) && !hit; i++)
+      for (let j = Math.floor((z - r) / CELL); j <= Math.floor((z + r) / CELL) && !hit; j++) {
+        const b = this.grid.get(this.key(i, j));
+        if (b) hit = this.push(b.obs, this.probe.set(x, y, z), r);
+      }
+    this.hitRound = round;
+    return hit;
+  }
+
+  private push(obs: Obstacle[], p: THREE.Vector3, r: number) {
+    let hit = false;
+    for (const o of obs) {
       if (p.y + 1.7 < o.y0 || p.y + 0.35 > o.y1) continue;
       if (o.kind === 'circle') {
         const dx = p.x - o.x, dz = p.z - o.z, d = Math.hypot(dx, dz), m = o.r + r;

@@ -12,7 +12,12 @@ import { loadGLTF } from '../core/Assets';
 import type { Heightfield } from '../world/Heightfield';
 import type { Colliders } from '../world/Colliders';
 import type { Player } from '../player/Player';
-import type { Input } from '../player/Input';
+import type { Input, Intent } from '../player/Input';
+import type { CameraRig } from '../player/CameraRig';
+import { Raft } from './Raft';
+import { MARKS, MOORINGS, NIGHT_FOR_TORCH, RAFT_RADIUS, RAFT_SPEED, SCOPE_FOV, type Mooring } from './voyage';
+import { Scope } from './Scope';
+import { TorchGlow } from './TorchGlow';
 import type { AudioSystem } from '../audio/Audio';
 import type { TimeOfDay } from '../sky/TimeOfDay';
 import type { Sky } from '../sky/Sky';
@@ -23,7 +28,7 @@ import { Journal, type JournalEntry } from './Journal';
 import { Compass } from './Compass';
 import { Landmarks } from './Landmarks';
 import { freshSave, loadSave, storeSave, type Difficulty, type SaveData } from './Save';
-import { actStep, collectItem, combine, helperPlace, nextStep, storyDone } from './rules';
+import { actStep, collectItem, combine, helperPlace, nextStep, storyDone, bringRaft, openChest, seeMark, type SeeContext } from './rules';
 import {
   DIAL, KEY_HALVES, MESSAGES, NOTE, PLACES, REST_UNTIL, RESTS, SKERRY_BEARING, STEPS, bearingToBeamAngle, entryText, pictureClue,
   pointBearing, type PlaceId, type StoryStep,
@@ -48,6 +53,14 @@ const STORY_PICKUPS: Record<string, string> = { bottle: 'bottle', tornLeft: 'tor
 const BEAM_HELD_AT = STEPS.findIndex((step) => step.kind === 'dial') + 1;
 /** seconds the beam rests on a wrong setting before it turns again */
 const WRONG_SETTING_HOLD = 12;
+/** a board counts as seen when the view is at least this far from edge-on (the cosine between the view and the board's facing) */
+const BOARD_FACED = 0.3;
+/** a far mark stands on something solid (a rock, the tower): this near the mark, solid things do not hide it */
+const OWN_PERCH = 8;
+/** a near mark shows to a torch within this many metres */
+const NEAR_MARK = 3.5;
+/** a far mark counts once it has been within this angle of the middle of the spyglass (2.5 degrees) for this long */
+const SIGHT_COS = Math.cos((2.5 * Math.PI) / 180), SIGHT_SECONDS = 0.6;
 
 export interface GameDeps {
   scene: THREE.Scene;
@@ -62,6 +75,13 @@ export interface GameDeps {
   lighthouse: Lighthouse;
   /** false while the HUD is hidden (hud=0, or the harness): the game's overlays hide with it */
   hudVisible: () => boolean;
+  /** the height of the sea surface at the raft (main.ts keeps a wave probe there) */
+  sea: (x: number, z: number) => number;
+  /** the village's boats: the raft keeps clear of the moored ones */
+  boats: readonly { x: number; z: number; rot: number; moored: boolean }[];
+  /** the camera's exposure now: the torch glow is held steady against it */
+  exposure: () => number;
+  rig: CameraRig;
 }
 
 interface Pickup {
@@ -77,7 +97,11 @@ interface Pickup {
 type Target =
   | { kind: 'item'; pickup: Pickup; prompt: string; distance: number }
   | { kind: 'step'; step: StoryStep; prompt: string; distance: number }
-  | { kind: 'rest'; prompt: string; distance: number };
+  | { kind: 'rest'; prompt: string; distance: number }
+  | { kind: 'board'; prompt: string; distance: number }
+  | { kind: 'mooring'; mooring: Mooring; prompt: string; distance: number }
+  | { kind: 'captainChest'; prompt: string; distance: number }
+  | { kind: 'stepOff'; prompt: string; distance: number };
 
 export class Game {
   private save: SaveData;
@@ -87,6 +111,18 @@ export class Game {
   private story = new THREE.Group();
   private landmarks: Landmarks;
   private compass = new Compass();
+  private raft: Raft;
+  private scope = new Scope();
+  private glow = new TorchGlow();
+  /** riding the raft */
+  private sailing = false;
+  /** the far mark in the middle of the spyglass, and for how long */
+  private sighting = { id: '', seconds: 0 };
+  /** where the rider stands, handed to the player each frame while sailing */
+  private deck = { x: 0, y: 0, z: 0, heading: 0 };
+  private raftSpeed: number = RAFT_SPEED.plain;
+  private up = new THREE.Vector3();
+  private ray = new THREE.Vector3();
   /** where each story step happens */
   private stepPoints = new Map<PlaceId, THREE.Vector3>();
   /** models of things that are made, not found: drawn in the hand, too small to see, for a few frames as they arrive, so holding one later compiles nothing */
@@ -140,6 +176,8 @@ export class Game {
     this.story.add(this.landmarks.group);
     d.scene.add(this.story);
     this.beaconShaft = this.buildStory();
+    this.raft = new Raft({ bed: (x, z) => d.hf.height(x, z), waterLevel: (x, z) => d.hf.waterLevel(x, z), colliders: d.colliders, boats: d.boats, sea: d.sea });
+    this.story.add(this.raft.group, this.glow.mesh);
 
     this.attachHand();
     for (const def of MADE) {
@@ -155,6 +193,22 @@ export class Game {
     this.changed(false);
   }
 
+  /** called before the player moves each frame: moves the raft and whoever rides it */
+  sail(dt: number, intent: Intent, cameraYaw: number) {
+    const { raft } = this;
+    if (this.sailing) {
+      // (the stick is the bag's while the bag is open)
+      const steering = !this.journal.open;
+      raft.steer(dt, steering ? intent.moveX : 0, steering ? intent.moveY : 0, intent.worldYaw ?? cameraYaw, this.raftSpeed);
+    }
+    raft.settle(dt);
+    if (this.sailing) {
+      const { deck } = this;
+      deck.x = raft.x; deck.y = raft.deckY; deck.z = raft.z; deck.heading = raft.heading;
+      this.d.player.ride = deck;
+    }
+  }
+
   /** per frame. `playing` is false in photo mode: the hunt pauses and hides everything it draws on screen */
   update(dt: number, t: number, playing: boolean) {
     const { input, player, camera } = this.d;
@@ -168,6 +222,8 @@ export class Game {
     const facing = (Math.atan2(this.fwd.x, -this.fwd.z) * 180) / Math.PI;
     this.compass.set(facing, this.save.difficulty === 'hard');
     this.holdBeam(dt);
+    const looking = this.look(shown && !this.journal.open);
+    this.watchMarks(dt);
 
     let near: Pickup | null = null;
     let nearD = Infinity;
@@ -191,8 +247,12 @@ export class Game {
     }
 
     const active = shown && !this.journal.open;
-    const target = active ? this.target(near, nearD, step, stepAt) : null;
-    this.journal.setPrompt(target ? target.prompt : null, this.touch());
+    // on the raft the grab control steps off, and nothing else
+    const target: Target | null = !active ? null : this.sailing ? { kind: 'stepOff', prompt: 'Step off the raft', distance: 0 } : this.target(near, nearD, step, stepAt);
+    // the grab control's prompt comes first; the look control is named only when nothing is in reach and it would work
+    if (target) this.journal.setPrompt(target.prompt, this.touch());
+    else if (looking || (active && this.save.equipped === 'spyglass' && this.d.rig.canScope)) this.journal.setPrompt(looking ? 'Put the spyglass down' : 'Look through the spyglass', this.touch(), 'look');
+    else this.journal.setPrompt(null, this.touch());
     // the helper arrow: on Easy it leads to the story's next place; otherwise to the nearest hidden item
     const lead = active && this.save.finder ? (helperPlace(this.save) && stepAt ? stepAt : near?.group.position) : undefined;
     if (lead) {
@@ -225,12 +285,27 @@ export class Game {
       const distance = this.reach(at);
       if (closer(distance) && Math.abs(p.y - at.y) <= LEVEL) best = { kind: 'rest', prompt: this.d.tod.night > 0.5 ? 'Rest until sunrise' : 'Rest until nightfall', distance };
     }
+    for (const mooring of MOORINGS) {
+      const distance = this.reach(this.landmarks.points.get(mooring.id)!);
+      if (closer(distance)) best = { kind: 'mooring', mooring, prompt: has(this.save).includes('raft') ? 'Call your raft to this post' : 'Look at the mooring post', distance };
+    }
+    const chest = this.landmarks.points.get('captainChest')!;
+    if (closer(this.reach(chest)) && Math.abs(p.y - chest.y) <= LEVEL) best = { kind: 'captainChest', prompt: "Open the captain's chest", distance: this.reach(chest) };
+    // the raft, from the shallows beside it or swimming up to it (not in mid-jump)
+    if (this.raft.afloat && this.d.player.state !== 'air') {
+      const distance = Math.max(0, Math.hypot(this.raft.x - p.x, this.raft.z - p.z) - RAFT_RADIUS);
+      if (closer(distance) && Math.abs(p.y - this.raft.deckY) <= 2.5) best = { kind: 'board', prompt: 'Climb onto your raft', distance };
+    }
     return best;
   }
 
   private use(target: Target, facing: number) {
     if (target.kind === 'item') this.collect(target.pickup);
     else if (target.kind === 'rest') this.rest();
+    else if (target.kind === 'board') this.board();
+    else if (target.kind === 'stepOff') this.stepOff();
+    else if (target.kind === 'mooring') this.callRaft(target.mooring);
+    else if (target.kind === 'captainChest') this.openCaptainChest();
     else this.act(target.step, facing);
   }
 
@@ -257,6 +332,16 @@ export class Game {
       places: Object.fromEntries([...this.stepPoints].map(([id, v]) => [id, at(v)])),
       rests: Object.fromEntries(RESTS.map((rest) => [rest.id, at(this.landmarks.points.get(rest.id)!)])),
       beamHeld: this.d.lighthouse.hold !== null,
+      /** the raft and the captain's marks */
+      sailing: this.sailing,
+      raft: this.raft.afloat ? { x: this.raft.x, y: this.raft.deckY, z: this.raft.z, heading: this.raft.heading, speed: this.raft.speed } : null,
+      raftAt: this.save.raftAt,
+      marks: [...this.save.marks],
+      scoped: this.d.rig.scoped,
+      glow: this.glow.lit,
+      moorings: Object.fromEntries(MOORINGS.map((mooring) => [mooring.id, at(this.landmarks.points.get(mooring.id)!)])),
+      markPlaces: Object.fromEntries(MARKS.map((mark) => [mark.id, at(this.landmarks.points.get(mark.id)!)])),
+      captainChest: at(this.landmarks.points.get('captainChest')!),
     };
   }
 
@@ -271,12 +356,18 @@ export class Game {
   /** hide everything again and start the story over; the helper and the difficulty stay as they were set */
   newHunt() {
     const { finder, difficulty } = this.save;
+    if (this.sailing) this.ashore(this.nearestMooring(this.raft.x, this.raft.z));
     this.save = { ...freshSave(), finder, difficulty };
     this.wrongSetting.seconds = 0;
     this.equip(null, false);
     this.hide();
     this.changed();
     this.journal.toggle(false);
+  }
+
+  /** where the raft is: main.ts keeps a wave probe there */
+  get raftPlace() {
+    return this.raft;
   }
 
   private setDifficulty(difficulty: Difficulty) {
@@ -417,6 +508,7 @@ export class Game {
   }
 
   private changed(store = true) {
+    this.floatRaft();
     const save = this.save;
     if (store) storeSave(save);
     this.arrange();
@@ -440,7 +532,194 @@ export class Game {
       difficulty: save.difficulty,
       note: held.includes('note') ? (easy ? [NOTE.easy] : NOTE.hard) : null,
       key: !easy && held.includes('cipherKey') ? [...KEY_HALVES.keyA, ...KEY_HALVES.keyB] : null,
+      marks: held.includes('spyglass') || held.includes('torch') ? MARKS.map((mark) => ({ hint: mark.hint, seen: save.marks.includes(mark.id) })) : null,
     });
+  }
+
+  // ---- the raft
+
+  private nearestMooring(x: number, z: number) {
+    return MOORINGS.reduce((best, mooring) => (Math.hypot(mooring.at[0] - x, mooring.at[1] - z) < Math.hypot(best.at[0] - x, best.at[1] - z) ? mooring : best));
+  }
+
+  /** where the raft floats at a mooring: its berth, or the nearest open water to it */
+  private berth(mooring: Mooring): [number, number, number] {
+    const [x, z] = this.raft.nearestFloat(mooring.berth[0], mooring.berth[1]) ?? mooring.berth;
+    return [x, z, mooring.berth[2]];
+  }
+
+  /**
+   * Keep the hull where the save says. A raft just made (or saved somewhere the sea no longer is) goes to the
+   * mooring nearest the player, so it is never out of reach; with no raft the hull waits out of sight.
+   */
+  private floatRaft() {
+    const owned = has(this.save).includes('raft');
+    const sail = has(this.save).includes('sail');
+    this.raft.rig(owned && sail);
+    this.raftSpeed = sail ? RAFT_SPEED.sail : RAFT_SPEED.plain;
+    if (!owned) {
+      this.raft.put(null);
+      return;
+    }
+    if (this.sailing) return;
+    const at = this.save.raftAt;
+    if (!at || !this.raft.canFloat(at[0], at[1])) {
+      const p = this.d.player.pos;
+      this.save.raftAt = this.berth(this.nearestMooring(p.x, p.z));
+      storeSave(this.save);
+    }
+    this.raft.put(this.save.raftAt);
+  }
+
+  private board() {
+    this.sailing = true;
+    this.blip(392, 0, 0.18, 0.07);
+    this.blip(523, 0.1, 0.25, 0.07);
+  }
+
+  /**
+   * Step off onto the nearest ground that can be stood on: dry or under a metre of water, and no higher than a jetty.
+   * Far from any, the raft keeps its rider (and says why).
+   */
+  private stepOff() {
+    const { hf, colliders, player } = this.d;
+    const { raft } = this;
+    const probe = new THREE.Vector3();
+    for (let radius = RAFT_RADIUS + 0.4; radius <= 6; radius += 0.5) {
+      for (let i = 0; i < 16; i++) {
+        const angle = raft.heading + (i / 16) * Math.PI * 2;
+        const x = raft.x + Math.sin(angle) * radius, z = raft.z - Math.cos(angle) * radius;
+        const top = Math.max(hf.height(x, z), colliders.surfaceAt(x, z, 1e9)?.y ?? -1e9);
+        if (top > 2 || top <= -1 || hf.waterLevel(x, z) !== 0) continue;
+        if (colliders.resolve(probe.set(x, top, z), 0.4)) continue;
+        this.sailing = false;
+        player.ride = null;
+        player.place(x, z, angle);
+        this.save.raftAt = [raft.x, raft.z, raft.heading];
+        raft.put(this.save.raftAt);
+        this.changed();
+        return;
+      }
+    }
+    this.journal.tell(MESSAGES.deepWater);
+  }
+
+  /** put the rider down on the shore by a mooring post (a new hunt takes the raft away) */
+  private ashore(mooring: Mooring) {
+    const { player } = this.d;
+    const [x, z] = mooring.at;
+    // the side of the post away from its berth is the land
+    const away = Math.hypot(x - mooring.berth[0], z - mooring.berth[1]) || 1;
+    this.sailing = false;
+    player.ride = null;
+    player.place(x + ((x - mooring.berth[0]) / away) * 1.5, z + ((z - mooring.berth[1]) / away) * 1.5, mooring.berth[2] + Math.PI);
+  }
+
+  private callRaft(mooring: Mooring) {
+    const outcome = bringRaft(this.save, mooring.id);
+    if (!outcome.ok) {
+      if (outcome.message) this.journal.tell(MESSAGES[outcome.message]);
+      return;
+    }
+    this.save = { ...outcome.save, raftAt: this.berth(mooring) };
+    this.journal.announce('Your raft is here.', 'Walk into the water and climb on.');
+    this.blip(659, 0, 0.3, 0.08);
+    this.changed();
+  }
+
+  private openCaptainChest() {
+    const outcome = openChest(this.save);
+    if (!outcome.ok) {
+      if (outcome.message) this.journal.tell(MESSAGES[outcome.message]);
+      return;
+    }
+    this.save = outcome.save;
+    const names = outcome.gave.map((id) => thing(id)?.name ?? id);
+    this.journal.announce("The captain's chest is open!", `Inside: the ${names.join(' and ')}. ${has(this.save).includes('raft') ? 'It is on your raft now, and the raft goes much faster.' : 'It is for a raft. Build one, and it will go much faster.'}`);
+    this.fanfare();
+    this.changed();
+  }
+
+  // ---- the spyglass, the torch and the captain's marks
+
+  /**
+   * The look control raises and lowers the spyglass while it is in the hand; it comes down by itself when the hand
+   * changes, the bag opens, photo mode starts or the HUD is hidden (`allowed` false). Returns whether it is up.
+   */
+  private look(allowed: boolean) {
+    const { rig, input, player } = this.d;
+    const able = allowed && this.save.equipped === 'spyglass';
+    const pressed = input.hit('KeyR');
+    if (!able) rig.setScope(0);
+    else if (pressed) rig.setScope(rig.scoped ? 0 : SCOPE_FOV);
+    // (every frame while it is up: a model that arrives late joins the hidden ones)
+    if (rig.scoped || this.scope.shown) player.seen(!rig.scoped);
+    this.scope.show(rig.scoped);
+    return rig.scoped;
+  }
+
+  /** nothing between the eye and a far mark: the terrain, sampled along the line, and anything solid short of the mark's own rock or tower */
+  private clearTo(from: THREE.Vector3, to: THREE.Vector3) {
+    const { hf, colliders } = this.d;
+    const distance = from.distanceTo(to);
+    if (colliders.raycast(from, this.ray.copy(to).sub(from).normalize(), distance) < distance - OWN_PERCH) return false;
+    for (let i = 1; i < 24; i++) {
+      const k = i / 24;
+      const x = from.x + (to.x - from.x) * k, z = from.z + (to.z - from.z) * k;
+      if (hf.height(x, z) > from.y + (to.y - from.y) * k) return false;
+    }
+    return true;
+  }
+
+  /** the board's cross can be made out from here: not edge-on, and not from behind when something solid backs it */
+  private faced(markId: string, toMark: THREE.Vector3) {
+    const board = this.landmarks.boards.get(markId)!;
+    const across = Math.hypot(toMark.x, toMark.z);
+    const front = across < 1e-3 ? 0 : -(toMark.x * board.x + toMark.z * board.z) / across;
+    return (board.backed ? front : Math.abs(front)) >= BOARD_FACED;
+  }
+
+  private watchMarks(dt: number) {
+    const { rig, camera, player, tod, hf } = this.d;
+    const torchLit = this.save.equipped === 'torch' && tod.night >= NIGHT_FOR_TORCH && !this.sailing && player.state === 'ground';
+    // the torch's light on the ground, and on the near marks' paint
+    const exposure = this.d.exposure();
+    if (torchLit) {
+      const onTerrain = Math.abs(player.pos.y - hf.height(player.pos.x, player.pos.z)) < 0.1;
+      this.glow.set(player.pos, onTerrain ? hf.normal(player.pos.x, player.pos.z, this.up) : this.up.set(0, 1, 0), exposure);
+      this.landmarks.lightMarks(0.5 / Math.max(exposure, 1e-3));
+    } else if (this.glow.lit) {
+      this.glow.set(null, this.up, exposure);
+      this.landmarks.lightMarks(0);
+    }
+
+    let sighted = '';
+    for (const mark of MARKS) {
+      if (this.save.marks.includes(mark.id)) continue;
+      const at = this.landmarks.points.get(mark.id)!;
+      if (mark.kind === 'near') {
+        if (torchLit && this.reach(at) < NEAR_MARK) this.record(mark.id, { scoped: false, torch: true, night: tod.night });
+      } else if (rig.scoped) {
+        const toMark = this.up.copy(at).sub(camera.position);
+        const distance = toMark.length();
+        if (distance > 1 && toMark.dot(this.fwd) / distance >= SIGHT_COS && this.faced(mark.id, toMark) && this.clearTo(camera.position, at)) sighted = mark.id;
+      }
+    }
+    if (!sighted || sighted !== this.sighting.id) {
+      this.sighting.id = sighted;
+      this.sighting.seconds = 0;
+    } else if ((this.sighting.seconds += dt) >= SIGHT_SECONDS) this.record(sighted, { scoped: true, torch: false, night: tod.night });
+  }
+
+  private record(markId: string, context: SeeContext) {
+    const outcome = seeMark(this.save, markId, context);
+    if (!outcome.ok) return;
+    this.save = outcome.save;
+    this.sighting = { id: '', seconds: 0 };
+    const seen = this.save.marks.length;
+    this.journal.announce("You found one of the captain's marks!", seen >= MARKS.length ? 'That is all five. His chest on the little palm island will open now.' : `${seen} of ${MARKS.length} seen. Look in your bag for hints.`);
+    this.fanfare();
+    this.changed();
   }
 
   // ---- the story

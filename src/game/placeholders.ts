@@ -192,6 +192,55 @@ function torch() {
   return g;
 }
 
+function logs(count = 3) {
+  const g = new THREE.Group();
+  for (let i = 0; i < count; i++) part(g, cyl(0.035, 0.42), mat(CREAM, 0.9), [(i - (count - 1) / 2) * 0.075, 0.14, 0]);
+  return g;
+}
+
+function hull() {
+  const g = logs(4);
+  for (const y of [0.02, 0.26]) part(g, box(0.32, 0.02, 0.085), mat(LEATHER, 0.95), [0, y, 0]);
+  return g;
+}
+
+function rope() {
+  const g = new THREE.Group();
+  for (let i = 0; i < 3; i++) part(g, new THREE.TorusGeometry(0.09 - i * 0.008, 0.016, 6, 16), mat(0xb89a62, 0.95), [0, 0.1 + i * 0.03, 0], [Math.PI / 2, 0, 0]);
+  return g;
+}
+
+function plank() {
+  const g = new THREE.Group();
+  part(g, box(0.16, 0.34, 0.02), mat(WOOD, 0.85), [0, 0.15, 0]);
+  return g;
+}
+
+function handle() {
+  const g = new THREE.Group();
+  part(g, cyl(0.018, 1.1), mat(DARK_WOOD, 0.8), [0, 0.4, 0]);
+  return g;
+}
+
+function paddle() {
+  const g = handle();
+  part(g, box(0.16, 0.34, 0.02), mat(WOOD, 0.85), [0, 1.05, 0]);
+  return g;
+}
+
+function raft() {
+  const g = hull();
+  part(g, cyl(0.012, 0.5), mat(DARK_WOOD, 0.8), [0.05, 0.16, 0.05], [0, 0, 0.5]);
+  return g;
+}
+
+function sail() {
+  const g = new THREE.Group();
+  part(g, cyl(0.014, 0.5), mat(DARK_WOOD, 0.8), [0, 0.2, 0]);
+  part(g, box(0.3, 0.36, 0.012), mat(CREAM, 0.95), [0.16, 0.25, 0]);
+  return g;
+}
+
 /** a sheet of paper held by its bottom edge; `tear` is the side its ragged edge is on (-1 left, 1 right, 0 none) */
 function page(tear: number, marks: number) {
   const g = new THREE.Group();
@@ -257,6 +306,7 @@ const BUILDERS: Record<string, () => THREE.Group> = {
   tornLeft: () => page(1, 3), tornRight: () => page(-1, 3), map: () => page(0, 2),
   keyA: () => page(0, 5), keyB: () => page(0, 5), cipherKey: () => page(0, 6), note: () => page(0, 4),
   ring, lens: () => lens(), signalLens: () => lens(true), cutlass, spyglass, bottle, tin,
+  logs: () => logs(), rope, plank, handle, hull, paddle, raft, sail,
 };
 
 /** the stand-in for an item id (a plain stick for ids without a builder) */

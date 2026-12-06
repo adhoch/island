@@ -37,6 +37,9 @@ import { mark, timeline } from './core/timeline';
 import { Game } from './game/Game';
 import { adaptiveScale } from './core/adaptive';
 
+/** the wave probe kept at the raft (0 is the player, 1 to 5 the moored boats) */
+const RAFT_PROBE = 6;
+
 /** diagnostics: ?skip=terrain,ocean,oceansim,river,village,lighthouse,veg,canopy leaves those systems out */
 const skip = new Set((new URLSearchParams(location.search).get('skip') ?? '').split(','));
 
@@ -207,7 +210,7 @@ async function boot() {
 
   engine.setupPost();
   const hud = new Hud(params.hud);
-  const game = new Game({ scene, camera, hf, colliders, player, input, audio, tod, sky, lighthouse, hudVisible: () => hud.visible });
+  const game = new Game({ scene, camera, hf, colliders, player, input, audio, tod, sky, lighthouse, hudVisible: () => hud.visible, sea: (x, z) => ocean.surfaceAt(x, z, RAFT_PROBE), boats: village.boats, exposure: () => grade.exposure.value as number, rig });
   if (!params.test) engine.addUpdater(adaptiveScale(engine));
   ctx.game = game;
   const dbg = new DebugOverlay({
@@ -257,10 +260,13 @@ async function boot() {
     tod.update(dt);
     // in the free camera WASD flies the camera; scripted actions (harness) always drive the player
     const playerIntent = rig.mode === 'free' && !input.scripted ? { ...intent, moveX: 0, moveY: 0, jump: false } : intent;
+    // (the raft moves first, so the player it carries and the camera that follows are drawn where it is)
+    game.sail(dt, playerIntent, rig.yaw);
     player.update(dt, playerIntent, rig.yaw);
     rig.update(dt, rig.mode === 'follow' || rig.mode === 'free' ? intent : { ...intent, lookX: 0, lookY: 0 }, player.pos, player.speed, player.heading);
     ocean.sim.setProbe(0, player.pos.x, player.pos.z);
     for (const b of village.boats) if (b.probe > 0) ocean.sim.setProbe(b.probe, b.x, b.z);
+    ocean.sim.setProbe(RAFT_PROBE, game.raftPlace.x, game.raftPlace.z);
     atmo.camHeight.value = Math.max(1, camera.position.y);
     atmo.time.value = t;
     terrainU.time.value = t;

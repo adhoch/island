@@ -20,6 +20,7 @@ export const TOUCH_BUTTONS: TouchButton[] = [
   { code: 'Space', label: 'Jump', right: 70, bottom: 80, size: 84 },
   { code: 'KeyE', label: 'Grab', right: 168, bottom: 62, size: 72 },
   { code: 'KeyJ', label: 'Bag', right: 60, bottom: 180, size: 60 },
+  { code: 'KeyR', label: 'Look', right: 150, bottom: 160, size: 60 },
 ];
 
 export interface TouchIntent {
@@ -61,6 +62,8 @@ export class TouchControls {
     canvas.addEventListener('pointercancel', this.up);
     // a long press must not open the callout / selection loupe over the game
     canvas.addEventListener('contextmenu', (e) => { if (this.active) e.preventDefault(); });
+    // Safari's own pinch gesture (it ignores the viewport's user-scalable): never zoom the page
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(type, (e) => e.preventDefault());
   }
 
   /** this frame's contribution; look deltas are consumed */

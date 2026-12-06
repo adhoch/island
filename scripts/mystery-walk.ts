@@ -8,7 +8,7 @@
  * Prints one line per criterion, "PASS S<n> ..." or "FAIL S<n> ...", and exits 1 if any failed.
  * Set ISLAND_DISPLAY=headless to keep the window off the screen (a ~/.island-display file overrides it).
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { argv, ensureServer, launch } from './lib/browser';
 
 const a = argv();
@@ -515,8 +515,887 @@ async function playStory(difficulty: 'easy' | 'hard') {
   } else pipelineLog.push(`${difficulty}: ${lights.length} lights before and after`);
 }
 
+// ---- S30: ordinary movement and camera, on the harness's own clock, against a recording made before the raft existed
+
+interface MotionSample { leg: string; player: number[]; camera: number[]; fov: number }
+const MOTION_LEGS: { leg: string; at: [number, number]; action: string; yaw: number; frames: number }[] = [
+  { leg: 'walk', at: [596, 34], action: 'walk', yaw: 0.5, frames: 90 },
+  { leg: 'sprint', at: [596, 34], action: 'sprint', yaw: 1.2, frames: 90 },
+  { leg: 'jump', at: [596, 34], action: 'jump', yaw: 0, frames: 60 },
+  // the waterfall pool: still water (the sea's height comes from a wave readback that is not repeatable)
+  { leg: 'swim', at: [165, -49], action: 'swim', yaw: 0.7, frames: 90 },
+];
+
+async function recordMotion() {
+  await boot('tod=noon');
+  await settled();
+  const samples: MotionSample[] = [];
+  await ev('api.manual(true)');
+  for (const { leg, at, action, yaw, frames } of MOTION_LEGS) {
+    samples.push(await ev<MotionSample>(`
+      api.placePlayer(${at[0]}, ${at[1]}, 0);
+      ctx.cameraRig.snapBehind(0);
+      api.step(30, 1 / 30);
+      api.act('${action}', ${frames / 30}, ${yaw});
+      api.step(${frames}, 1 / 30);
+      const camera = api.getCamera();
+      return { leg: '${leg}', player: api.player().pos, camera: camera.pos, fov: camera.fov };`));
+  }
+  await ev('api.manual(false)');
+  return samples;
+}
+
+const apart = (m: number[], n: number[]) => Math.hypot(m[0] - n[0], m[1] - n[1], m[2] - n[2]);
+
+async function checkMotion() {
+  const samples = await recordMotion();
+  const target = a.get('record-motion', '');
+  if (target) {
+    writeFileSync(target, JSON.stringify(samples, null, 2));
+    console.log(`recorded ${samples.length} motion legs to ${target}`);
+    return;
+  }
+  const baselinePath = '.claude/workplans/evidence/raft-and-working-tools/baseline-motion.json';
+  if (!existsSync(baselinePath)) return fail('S30', `no baseline at ${baselinePath}`);
+  const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as MotionSample[];
+  const lines: string[] = [];
+  let bad = false;
+  for (const sample of samples) {
+    const before = baseline.find((entry) => entry.leg === sample.leg);
+    if (!before) return fail('S30', `the baseline has no ${sample.leg} leg`);
+    const moved = apart(sample.player, before.player), cameraMoved = apart(sample.camera, before.camera), fovChange = Math.abs(sample.fov - before.fov);
+    const allowed = sample.leg === 'swim' ? 0.5 : 0.01;
+    if (moved > allowed || cameraMoved > 0.05 || fovChange > 0.01) bad = true;
+    const at = (v: number[]) => `(${v.map((n) => n.toFixed(2)).join(', ')})`;
+    lines.push(`${sample.leg}: ends at ${at(sample.player)}, the recording at ${at(before.player)}, difference ${moved.toFixed(4)} m (allowed ${allowed}); camera difference ${cameraMoved.toFixed(4)} m (allowed 0.05); fov ${sample.fov.toFixed(2)}, the recording ${before.fov.toFixed(2)}`);
+  }
+  measurements.motion = samples;
+  if (bad) fail('S30', `movement or camera differs from the recording made at 69a77b9 — ${lines.join('; ')}`);
+  else pass('S30', `fixed-step movement and camera match the recording made at 69a77b9 — ${lines.join('; ')}`);
+}
+
+// ---- the raft, the spyglass, the torch and the captain's marks (S22 to S28, S33)
+
+interface RaftState { x: number; y: number; z: number; heading: number; speed: number }
+interface VoyageState extends GameState {
+  sailing: boolean; raft: RaftState | null; raftAt: [number, number, number] | null; marks: string[]; scoped: boolean; glow: boolean; equipped: string | null;
+  moorings: Record<string, { x: number; y: number; z: number }>; markPlaces: Record<string, { x: number; y: number; z: number }>; captainChest: { x: number; y: number; z: number };
+}
+const voyageState = () => ev<VoyageState>('return game.state()');
+const stepGame = (frames: number) => ev<void>(`api.step(${frames}, 1 / 30)`);
+const manual = (on: boolean) => ev<void>(`api.manual(${on})`);
+const promptKey = () => page.evaluate(() => {
+  const prompt = document.querySelector<HTMLElement>('#hunt .prompt');
+  return prompt && prompt.style.opacity === '1' ? `${prompt.querySelector('b')?.textContent ?? ''}|${prompt.lastChild?.textContent ?? ''}` : '';
+});
+const fov = () => ev<number>('return ctx.engine.camera.fov');
+const near = (m: number[], n: number[]) => Math.hypot(m[0] - n[0], m[1] - n[1]);
+
+/** a save with the story finished and the raft's and the torch's parts picked up, made by the rules themselves */
+async function voyageSave() {
+  const { freshSave } = await import('../src/game/Save');
+  const rules = await import('../src/game/rules');
+  const story = await import('../src/game/story');
+  let save = { ...freshSave(), seed: 1, finder: false };
+  for (let guard = 0; guard < 60 && !rules.storyDone(save); guard++) {
+    const step = rules.nextStep(save)!;
+    let outcome = step.kind === 'combine' ? rules.combine(save, 'tornLeft', 'tornRight') : rules.actStep(save, step.id, { night: 1, facing: story.SIGHT_BEARING, pick: story.DIAL.easy.answer });
+    if (!outcome.ok && outcome.message === 'needLens') outcome = rules.combine(save, 'ring', 'lens');
+    if (outcome.save === save) throw new Error(`the rules could not play step ${step.id}`);
+    save = outcome.save;
+  }
+  for (const id of ['logs', 'rope', 'plank', 'handle', 'driftwood', 'rag']) save = rules.collectItem(save, id).save;
+  return { ...save, equipped: null };
+}
+
+async function loadSave(save: unknown, query = 'tod=noon') {
+  await page.evaluate(([k, v]) => localStorage.setItem(k, v), [SAVE_KEY, JSON.stringify(save)]);
+  await boot(query);
+  await settled();
+  // helpers in the page: the raft's own rule (C10) checked from the terrain and the colliders, not from the raft
+  await ev(`window.__voyage = {
+    c10(x, z) {
+      const hf = ctx.hf, colliders = game.d.colliders, R = 1.3, points = [[x, z]];
+      for (let i = 0; i < 8; i++) points.push([x + Math.sin(i * Math.PI / 4) * R, z + Math.cos(i * Math.PI / 4) * R]);
+      for (const [px, pz] of points) {
+        if (hf.waterLevel(px, pz) !== 0 || hf.height(px, pz) > -0.6 || Math.abs(px) > 1000 || Math.abs(pz) > 1000) return 'not open sea at ' + px.toFixed(1) + ', ' + pz.toFixed(1);
+        if (colliders.surfaceAt(px, pz, 1e9)) return 'under a deck at ' + px.toFixed(1) + ', ' + pz.toFixed(1);
+      }
+      // every obstacle there is, measured here: not through the grid lookup the raft itself uses
+      if (!this.obstacles) { this.obstacles = new Set(); for (const bucket of colliders.grid.values()) for (const o of bucket.obs) this.obstacles.add(o); }
+      for (const o of this.obstacles) {
+        if (-0.3 + 1.7 < o.y0 || -0.3 + 0.35 > o.y1) continue;
+        const dx = x - o.x, dz = z - o.z, d = Math.hypot(dx, dz);
+        let gap;
+        if (o.kind === 'circle') gap = d - o.r;
+        else if (o.kind === 'ring') gap = d > o.ro ? d - o.ro : d < o.ri ? o.ri - d : 0;
+        else { const lx = dx * o.c + dz * o.s, lz = -dx * o.s + dz * o.c; gap = Math.hypot(Math.max(0, Math.abs(lx) - o.hx), Math.max(0, Math.abs(lz) - o.hz)); }
+        if (gap < R - 0.01) return 'overlaps a ' + o.kind + ' obstacle at ' + o.x.toFixed(1) + ', ' + o.z.toFixed(1) + ' by ' + (R - gap).toFixed(2) + ' m';
+      }
+      return '';
+    },
+    /** put the raft on the open water nearest x, z with the player aboard */
+    put(x, z, heading) {
+      const at = game.raft.nearestFloat(x, z, 80);
+      game.raft.put([at[0], at[1], heading]);
+      game.sailing = true;
+      api.step(3, 1 / 30);
+      return at;
+    },
+    /** steer toward yaw for some seconds of game time, checking the rule ten times a second */
+    run(yaw, seconds) {
+      const out = { broken: '', samples: 0, boatGap: Infinity, from: [game.raft.x, game.raft.z] };
+      api.act('run', seconds + 1, yaw);
+      for (let i = 0; i < seconds * 10; i++) {
+        api.step(3, 1 / 30);
+        const raft = game.raft, bad = this.c10(raft.x, raft.z);
+        out.samples++;
+        if (bad && !out.broken) out.broken = bad;
+        out.boatGap = Math.min(out.boatGap, raft.boatGap(raft.x, raft.z) - 1.3);
+      }
+      api.act('idle', 0.1);
+      api.step(2, 1 / 30);
+      out.to = [game.raft.x, game.raft.z];
+      out.moved = Math.hypot(out.to[0] - out.from[0], out.to[1] - out.from[1]);
+      if (!Number.isFinite(out.boatGap)) out.boatGap = 1e6;
+      return out;
+    },
+    /** is the terrain clear between the eye at a standing place and a mark */
+    clear(x, z, mark) {
+      const hf = ctx.hf, y = Math.max(hf.height(x, z), 0) + 1.55;
+      for (let i = 1; i < 24; i++) { const k = i / 24; if (hf.height(x + (mark.x - x) * k, z + (mark.z - z) * k) > y + (mark.y - y) * k) return false; }
+      return hf.height(x, z) > 0.3;
+    },
+    /** point the camera from the player's eye at a point */
+    aim(mark) {
+      const p = ctx.player.obj.pos, dx = mark.x - p.x, dy = mark.y - (p.y + 1.55), dz = mark.z - p.z;
+      ctx.cameraRig.yaw = Math.atan2(dx, -dz);
+      ctx.cameraRig.pitch = -Math.asin(dy / Math.hypot(dx, dy, dz));
+    },
+  };`);
+}
+
+interface RunResult { broken: string; samples: number; boatGap: number; from: number[]; to: number[]; moved: number }
+const voyageRun = (yaw: number, seconds: number) => ev<RunResult>(`return window.__voyage.run(${yaw}, ${seconds})`);
+
+async function holdThing(id: string | null) {
+  const state = await voyageState();
+  if (state.equipped === id) return;
+  await openBag();
+  // a tap on the thing in the hand puts it away; a tap on another takes it
+  await page.click(`#hunt [data-thing="${id ?? state.equipped}"]`);
+  await wait(200);
+  await closeBag();
+  if ((await voyageState()).equipped !== id) throw new Error(`could not hold ${id}`);
+}
+
+/** the place in the water beside the raft, on its mooring's side */
+async function besideRaft() {
+  const state = await voyageState();
+  if (!state.raft) throw new Error('there is no raft');
+  const raft = [state.raft.x, state.raft.z];
+  const post = Object.values(state.moorings).reduce((best, entry) => (near([entry.x, entry.z], raft) < near([best.x, best.z], raft) ? entry : best));
+  const away = near([post.x, post.z], raft) || 1;
+  await placeAt(raft[0] + ((post.x - raft[0]) / away) * 2.3, raft[1] + ((post.z - raft[1]) / away) * 2.3, 0);
+  await wait(500);
+  return promptKey();
+}
+
+/** wade or swim to the raft's side and climb on with the grab key */
+async function climbAboard() {
+  const prompt = await besideRaft();
+  await key('KeyE');
+  await wait(300);
+  return prompt;
+}
+
+type Quiet = (name: string, action: () => Promise<unknown>) => Promise<void>;
+interface Mooring { id: string; name: string; at: [number, number]; berth: [number, number, number] }
+
+/** S22: board with the grab key, hold W with the camera turned toward the far berth, step off with the grab key */
+async function sailBetween(name: string, to: Mooring, quiet: Quiet, note: (name: string, before: number, after: number) => Promise<void>) {
+  const problems: string[] = [];
+  let prompt = '';
+  // where the player stands before boarding, and how far the camera follows on foot
+  await besideRaft();
+  await wait(1500);
+  const onFoot = await player();
+  const startGround = await ev<number>(`return ctx.hf.height(${onFoot.pos[0]}, ${onFoot.pos[2]})`);
+  const normal = await ev<number>('return ctx.engine.camera.position.distanceTo(ctx.player.obj.pos)');
+  await quiet(`boarding (${name})`, async () => { prompt = await climbAboard(); });
+  let state = await voyageState();
+  if (prompt !== 'E|Climb onto your raft' || !state.sailing) problems.push(`${name}: boarding prompt "${prompt}", sailing ${state.sailing}`);
+  const start = [state.raft!.x, state.raft!.z];
+  const before = await pipelines();
+  await manual(true);
+  await page.keyboard.down('KeyW');
+  const worst = { feet: 0, plan: 0, cameraNear: Infinity, cameraFar: 0, swim: 0 };
+  let seconds = 0, samples = 0;
+  for (; seconds < 90; seconds++) {
+    const sample = await ev<{ x: number; z: number; speed: number; feet: number; plan: number; camera: number; state: string }>(`
+      const raft = game.raft, p = ctx.player.obj;
+      ctx.cameraRig.yaw = Math.atan2(${to.berth[0]} - raft.x, -(${to.berth[1]} - raft.z));
+      api.step(30, 1 / 30);
+      return { x: raft.x, z: raft.z, speed: raft.speed, feet: Math.abs(p.pos.y - raft.deckY), plan: Math.hypot(p.pos.x - raft.x, p.pos.z - raft.z), camera: ctx.engine.camera.position.distanceTo(p.pos), state: p.state };`);
+    samples++;
+    worst.feet = Math.max(worst.feet, sample.feet);
+    worst.plan = Math.max(worst.plan, sample.plan);
+    worst.cameraNear = Math.min(worst.cameraNear, sample.camera);
+    worst.cameraFar = Math.max(worst.cameraFar, sample.camera);
+    if (sample.state === 'swim') worst.swim++;
+    if (near([sample.x, sample.z], to.berth) < 2.5 || (seconds > 3 && sample.speed < 0.05)) break;
+  }
+  await page.keyboard.up('KeyW');
+  await stepGame(45);
+  const after = await pipelines();
+  await note(`sailing (${name})`, before, after);
+  state = await voyageState();
+  const arrived = [state.raft!.x, state.raft!.z];
+  await key('KeyE');
+  await stepGame(10);
+  await manual(false);
+  await wait(600);
+  await note(`stepping off (${name})`, after, await pipelines());
+  state = await voyageState();
+  const p = await player();
+  const ground = await ev<number>(`return Math.max(ctx.hf.height(${p.pos[0]}, ${p.pos[2]}), game.d.colliders.surfaceAt(${p.pos[0]}, ${p.pos[2]}, 1e9)?.y ?? -1e9)`);
+  if (state.sailing) problems.push(`${name}: could not step off at (${arrived[0].toFixed(1)}, ${arrived[1].toFixed(1)}): "${await said()}"`);
+  if (near(arrived, to.berth) > 8) problems.push(`${name}: stopped ${near(arrived, to.berth).toFixed(1)} m from the far berth`);
+  if (worst.swim || worst.feet > 0.15 || worst.plan > 0.05 || worst.cameraNear < normal - 2 || worst.cameraFar > normal + 2) problems.push(`${name}: worst samples feet ${worst.feet.toFixed(2)} m off the deck, ${worst.plan.toFixed(2)} m off the raft, camera ${worst.cameraNear.toFixed(1)} to ${worst.cameraFar.toFixed(1)} m, ${worst.swim} swimming`);
+  if (after > before) problems.push(`${name}: sailing compiled ${after - before} pipelines`);
+  const line = `(${name}) started standing on ground ${startGround.toFixed(2)} m (sea level 0) at (${onFoot.pos[0].toFixed(0)}, ${onFoot.pos[2].toFixed(0)}), boarded with "${prompt}", sailed ${near(start, arrived).toFixed(1)} m in ${seconds + 1} s of game time with W held, ${samples} samples, one each fixed-step second; worst values: player state swim in ${worst.swim} samples, feet ${worst.feet.toFixed(3)} m from the deck (allowed 0.15), player ${worst.plan.toFixed(3)} m from the raft in plan (allowed 0.05), camera ${worst.cameraNear.toFixed(2)} to ${worst.cameraFar.toFixed(2)} m from the player against ${normal.toFixed(2)} m following on foot (allowed within 2 m of it); stepped off with the grab key onto ground ${ground.toFixed(2)} m (sea level 0) at (${p.pos[0].toFixed(0)}, ${p.pos[2].toFixed(0)}), state ${p.state}`;
+  return { line, problems, worst, seconds: seconds + 1 };
+}
+
+/** the raft and tools section */
+async function raftAndTools() {
+  const { MOORINGS, MARKS, RAFT_SPEED, SCOPE_FOV } = await import('../src/game/voyage');
+  const record: Record<string, unknown> = {};
+  const started = Date.now();
+  await loadSave(await voyageSave());
+  const sceneLights = () => ev<string[]>('const ids = []; ctx.engine.scene.traverse((o) => { if (o.isLight) ids.push(o.uuid); }); return ids.sort();');
+  let lights = await sceneLights();
+  /** S28: every measured action, its pipeline count before and after, and whether the lights were the same after it */
+  const actions: { name: string; before: number; after: number; lights: boolean }[] = [];
+  const note = async (name: string, before: number, after: number) => {
+    actions.push({ name, before, after, lights: (await sceneLights()).join() === lights.join() });
+  };
+  const quiet: Quiet = async (name, action) => {
+    await settled();
+    const before = await pipelines();
+    await action();
+    await wait(500);
+    await note(name, before, await pipelines());
+  };
+  /** S28: the lights of this page load are the ones it had when it was ready */
+  let lightProblems = 0;
+  const sameLights = async () => {
+    if ((await sceneLights()).join() !== lights.join()) lightProblems++;
+  };
+  const reload = async (save: unknown) => {
+    await sameLights();
+    await loadSave(save);
+    lights = await sceneLights();
+  };
+  let withBoth: { part: { hints: number; count: number } | null; marks: number } = { part: null, marks: -1 };
+  const resave = async () => reload(JSON.parse(await page.evaluate((k) => localStorage.getItem(k) ?? '', SAVE_KEY)));
+
+  // ---- S33 (first half) and S23f: the bag before and after the raft is made, inland
+  let state = await voyageState();
+  if (state.raft || state.raftAt) fail('S23', '(f) a raft exists before it is made');
+  const marksPart = async () => {
+    await openBag();
+    const part = await page.evaluate(() => {
+      const node = document.querySelector('#hunt .marks');
+      return node ? { hints: node.querySelectorAll('li').length, count: Number(/seen (\d+) of 5/.exec(node.querySelector('p')?.textContent ?? '')?.[1] ?? -1) } : null;
+    });
+    await closeBag();
+    return part;
+  };
+  const withSpyglass = { part: await marksPart(), bag: state.bag.includes('spyglass') && !state.bag.includes('torch'), marks: state.marks.length };
+  await placeAt(365, 18, 0);
+  await quiet('making the raft', async () => {
+    await combineInBag('logs', 'rope');
+    await combineInBag('plank', 'handle');
+    await combineInBag('hull', 'paddle');
+  });
+  await combineInBag('driftwood', 'rag');
+  state = await voyageState();
+  const beach = MOORINGS[0];
+  const inland = state.raftAt ? near(state.raftAt, beach.berth) : Infinity;
+  const fLine = `(f) a raft made in the jungle at (365, 18) floats ${inland.toFixed(1)} m from the berth of ${beach.id}, the nearest mooring to there (${MOORINGS.map((mooring) => `${mooring.id} ${near([365, 18], mooring.at).toFixed(0)} m`).join(', ')})`;
+  const fOk = state.bag.includes('raft') && !!state.raft && inland <= 4;
+  // ---- S23c: from each mooring the raft can be brought there
+  {
+    const lines: string[] = [];
+    let ok = true;
+    for (const mooring of [MOORINGS[2], MOORINGS[3], MOORINGS[1], MOORINGS[0]]) {
+      const post = state.moorings[mooring.id];
+      const away = near(mooring.at, mooring.berth);
+      await placeAt(post.x + ((mooring.at[0] - mooring.berth[0]) / away) * 1.1, post.z + ((mooring.at[1] - mooring.berth[1]) / away) * 1.1, 0);
+      await wait(400);
+      const prompt = await promptKey();
+      const before = (await voyageState()).raftAt!;
+      await quiet(`bringing the raft to ${mooring.id}`, () => key('KeyE'));
+      const after = (await voyageState()).raftAt!;
+      const off = near(after, mooring.berth);
+      const rule = await ev<string>(`return window.__voyage.c10(${after[0]}, ${after[1]})`);
+      if (prompt !== 'E|Call your raft to this post' || off > 4 || rule) ok = false;
+      lines.push(`${mooring.id}: prompt "${prompt}", raft came ${near(before, after).toFixed(0)} m to ${off.toFixed(1)} m from the berth${rule ? ` (${rule})` : ''}`);
+    }
+    if (ok) pass('S23', `(c) the raft is called to each mooring from wherever it is — ${lines.join('; ')}`);
+    else fail('S23', `(c) ${lines.join('; ')}`);
+  }
+
+  // ---- S23g: in mid-jump the raft is not offered
+  {
+    // (a jump needs shallow water or dry ground: the raft is put beside the long jetty, the player on its deck)
+    const berth = (await voyageState()).raftAt!;
+    await ev('game.raft.put([-448, 384, 0])');
+    await placeAt(-451.4, 384, 0);
+    await wait(400);
+    const beside = await promptKey();
+    await manual(true);
+    await ev(`api.act('jump', 0.4)`);
+    let seenInAir = '', airFrames = 0;
+    for (let i = 0; i < 25; i++) {
+      await stepGame(1);
+      if ((await player()).state === 'air') {
+        airFrames++;
+        const prompt = await promptKey();
+        if (prompt.includes('raft')) seenInAir = prompt;
+      }
+    }
+    await manual(false);
+    await ev(`game.raft.put(${JSON.stringify(berth)})`);
+    if (beside === 'E|Climb onto your raft' && airFrames > 0 && !seenInAir) pass('S23', `(g) on the jetty beside the raft the prompt is "${beside}"; during ${airFrames} frames in the air it was never offered`);
+    else fail('S23', `(g) prompt beside the raft "${beside}", ${airFrames} frames in the air, offered in the air: "${seenInAir}"`);
+  }
+
+  // ---- S22, first voyage: the spawn beach to the palm islet
+  const first = await sailBetween('spawn beach to the palm islet', MOORINGS[2], quiet, note);
+  record.voyage1 = first;
+  await page.screenshot({ path: `${out}/raft-at-the-islet.png` });
+
+  // ---- S27 (first half): the chest is shut until the five marks are seen
+  state = await voyageState();
+  const chestStand = await standBeside(state.captainChest);
+  await wait(300);
+  const chestPrompt = await promptKey();
+  await key('KeyE');
+  await wait(300);
+  const shutMessage = await said();
+  const shutBag = (await voyageState()).bag.includes('sail');
+
+  // ---- S27: speed without the sail, fixed-step
+  await manual(true);
+  await ev('window.__voyage.put(960, 150, 0)');
+  await voyageRun(0, 3);
+  const plain = await voyageRun(0, 5);
+  const plainSpeed = plain.moved / 5;
+  // (let it glide to a stop)
+  await stepGame(60);
+
+  // ---- S23b: the grab key far from shore
+  {
+    const before = await voyageState();
+    await key('KeyE');
+    await stepGame(5);
+    const after = await voyageState();
+    const message = await said();
+    if (after.sailing && near([before.raft!.x, before.raft!.z], [after.raft!.x, after.raft!.z]) < 0.5 && message.includes('too deep')) pass('S23', `(b) the grab key at (${after.raft!.x.toFixed(0)}, ${after.raft!.z.toFixed(0)}), far from shore: still aboard, raft unmoved, message "${message}"`);
+    else fail('S23', `(b) sailing ${after.sailing}, message "${message}"`);
+  }
+
+  // ---- S23i: the bag is open, a steering key is held
+  {
+    await key('KeyJ');
+    await stepGame(3);
+    const open = await shownOnScreen('#hunt .book.on');
+    const before = (await voyageState()).raft!;
+    await page.keyboard.down('KeyW');
+    await stepGame(60);
+    await page.keyboard.up('KeyW');
+    const after = (await voyageState()).raft!;
+    const p = await player();
+    await key('KeyJ');
+    await stepGame(3);
+    const moved = near([before.x, before.z], [after.x, after.z]);
+    if (open && moved < 0.01 && near([p.pos[0], p.pos[2]], [after.x, after.z]) < 0.05) pass('S23', `(i) bag open and W held for 2 s: the raft moved ${moved.toFixed(3)} m and the player ${near([p.pos[0], p.pos[2]], [before.x, before.z]).toFixed(3)} m`);
+    else fail('S23', `(i) bag open ${open}, the raft moved ${moved.toFixed(2)} m`);
+  }
+
+  // ---- S23, beyond the rubric: photo mode while sailing, with real keys
+  {
+    await key('KeyP');
+    await stepGame(3);
+    const mode = await ev<string>('return ctx.cameraRig.mode');
+    const before = (await voyageState()).raft!;
+    await page.keyboard.down('KeyW');
+    await stepGame(60);
+    await page.keyboard.up('KeyW');
+    const after = (await voyageState()).raft!;
+    await key('KeyP');
+    await stepGame(3);
+    const moved = near([before.x, before.z], [after.x, after.z]);
+    if (mode === 'free' && moved < 0.01) pass('S23', `(extra: photo mode) camera mode ${mode}, W held for 2 s flies the camera: the raft moved ${moved.toFixed(3)} m`);
+    else fail('S23', `(extra: photo mode) camera mode ${mode}, the raft moved ${moved.toFixed(2)} m`);
+  }
+
+  // ---- S23a: steered at everything, the raft stays on open water and can always leave
+  {
+    const cases: { name: string; at: [number, number]; yaw: number }[] = [
+      { name: 'a beach', at: [650, 34], yaw: -Math.PI / 2 },
+      { name: 'the main jetty', at: [-438, 365], yaw: -Math.PI / 2 },
+      { name: 'a moored boat', at: [-446, 390], yaw: 0 },
+      { name: 'a sea stack', at: [-702, -455], yaw: 0 },
+      { name: 'the river mouth', at: [640, -116], yaw: -Math.PI / 2 },
+      { name: 'the world edge', at: [985, 100], yaw: Math.PI / 2 },
+      { name: 'open sea', at: [960, 150], yaw: 0 },
+    ];
+    const lines: string[] = [];
+    let ok = true, boatGap = Infinity;
+    for (const test of cases) {
+      const at = await ev<number[]>(`return window.__voyage.put(${test.at[0]}, ${test.at[1]}, ${test.yaw})`);
+      const into = await voyageRun(test.yaw, 8);
+      let leave = await voyageRun(test.yaw + Math.PI, 4);
+      for (const turn of [Math.PI / 2, -Math.PI / 2]) if (leave.moved < 10) leave = await voyageRun(test.yaw + turn, 4);
+      boatGap = Math.min(boatGap, into.boatGap, leave.boatGap);
+      if (into.broken || leave.broken || leave.moved < 10) ok = false;
+      lines.push(`${test.name} from (${at[0].toFixed(0)}, ${at[1].toFixed(0)}): ${into.moved.toFixed(1)} m in 8 s, ${into.samples + leave.samples} samples ${into.broken || leave.broken || 'all on open water'}, then left ${leave.moved.toFixed(1)} m`);
+      if (test.name === 'a moored boat') lines.push(`smallest gap to a boat's hull ${into.boatGap.toFixed(2)} m`);
+      record[`s23a ${test.name}`] = { into, leave };
+    }
+    // (beyond the rubric) round every round or boxed obstacle that stands at sea level, wherever the raft's circle would
+    // cut 0.3 m into it, the raft's own rule must refuse: this is where a lookup of only the raft's own grid cell fails
+    const cut = await ev<{ obstacles: number; points: number; allowed: string[] }>(`
+      window.__voyage.c10(0, 0);
+      const out = { obstacles: 0, points: 0, allowed: [] };
+      for (const o of window.__voyage.obstacles) {
+        if (o.kind === 'ring' || -0.3 + 1.7 < o.y0 || -0.3 + 0.35 > o.y1) continue;
+        out.obstacles++;
+        for (let i = 0; i < 16; i++) {
+          const a = i * Math.PI / 8, reach = (o.kind === 'circle' ? o.r : Math.min(o.hx, o.hz)) + 1.0;
+          const x = o.x + Math.sin(a) * reach, z = o.z + Math.cos(a) * reach;
+          out.points++;
+          if (game.raft.canFloat(x, z)) out.allowed.push(o.kind + ' at (' + o.x.toFixed(1) + ', ' + o.z.toFixed(1) + ') from (' + x.toFixed(1) + ', ' + z.toFixed(1) + ')');
+        }
+      }
+      return out;`);
+    if (cut.allowed.length) ok = false;
+    lines.push(`the raft's rule refuses all ${cut.points} places that cut 0.3 m into one of ${cut.obstacles} obstacles${cut.allowed.length ? ` EXCEPT ${cut.allowed.length}: ${cut.allowed.slice(0, 5).join(', ')}` : ''}`);
+    if (ok && boatGap >= 0.29) pass('S23', `(a) steered for 8 s of game time at each of seven things, the rule checked ten times a second from the terrain and the colliders (open sea under the middle and eight rim points: water level 0, bed at or below -0.6 m, |x| and |z| at most 1000; not inside any collider; not under a walkable surface), then steered away for 4 s — ${lines.join('; ')}`);
+    else fail('S23', `(a) ${lines.join('; ')}`);
+  }
+
+  // ---- S24, one case under way: the spyglass while sailing
+  await ev('game.equip("spyglass")');
+  await ev('window.__voyage.put(960, 150, 0)');
+  await key('KeyR');
+  await stepGame(3);
+  const underWay = { fov: await fov(), scoped: (await voyageState()).scoped, prompt: await promptText() };
+  const sailedScoped = await voyageRun(0, 3);
+  const eye = await ev<number>('const p = ctx.player.obj.pos, c = ctx.engine.camera.position; return Math.hypot(c.x - p.x, c.y - p.y - 1.55, c.z - p.z)');
+  const stillScoped = (await voyageState()).scoped;
+  await key('KeyR');
+  await stepGame(3);
+
+  // ---- S23d: reload while sailing
+  {
+    const saved = (await voyageState()).raftAt!;
+    await manual(false);
+    await resave();
+    const after = await voyageState();
+    const p = await player();
+    const ground = await ev<number>(`return ctx.hf.height(${p.pos[0]}, ${p.pos[2]})`);
+    const where = after.raft ? near([after.raft.x, after.raft.z], saved) : Infinity;
+    if (!after.sailing && where < 0.01 && p.state === 'ground' && ground > 0) pass('S23', `(d) reloaded while sailing at sea: not sailing, the raft is ${where.toFixed(2)} m from where it was last saved (${saved[0].toFixed(0)}, ${saved[1].toFixed(0)}), the player stands on ground ${ground.toFixed(2)} m above the sea`);
+    else fail('S23', `(d) sailing ${after.sailing}, raft ${where.toFixed(2)} m from its saved place, player ${p.state} on ground ${ground.toFixed(2)}`);
+  }
+
+  // ---- S24: the look control
+  {
+    const problems: string[] = [];
+    const facts: string[] = [];
+    const scopeShown = () => shownOnScreen('#scope');
+    await placeAt(600, 40, 1.2);
+    await holdThing(null);
+    await key('KeyR');
+    await wait(300);
+    if ((await voyageState()).scoped || Math.abs((await fov()) - 55) > 0.01 || (await scopeShown())) problems.push('the look control did something with an empty hand');
+    await holdThing('torch');
+    await key('KeyR');
+    await wait(300);
+    if ((await voyageState()).scoped || (await scopeShown())) problems.push('the look control did something with the torch held');
+    facts.push(`normal fov 55, scope fov ${SCOPE_FOV}; without the spyglass (empty hand, then the torch) the look control does nothing (fov ${(await fov()).toFixed(0)}, no overlay)`);
+    await holdThing('spyglass');
+    await wait(300);
+    const desk = await promptKey();
+    await ev('ctx.input.touch.active = true');
+    await wait(300);
+    const touch = await promptKey();
+    await ev('ctx.input.touch.active = false');
+    if (desk !== 'R|Look through the spyglass' || touch !== 'Look|Look through the spyglass') problems.push(`the prompt reads "${desk}" on a desktop and "${touch}" on a touch screen`);
+    facts.push(`prompt "${desk}" / touch "${touch}"`);
+    const open = async () => {
+      if (!(await voyageState()).scoped) await key('KeyR');
+      await wait(400);
+      return { fov: await fov(), overlay: await scopeShown(), scoped: (await voyageState()).scoped };
+    };
+    const closedNow = async (why: string) => {
+      await wait(400);
+      const now = { fov: await fov(), overlay: await scopeShown(), scoped: (await voyageState()).scoped };
+      if (now.scoped || now.overlay || Math.abs(now.fov - 55) > 0.01) problems.push(`still open after ${why} (fov ${now.fov.toFixed(1)}, overlay ${now.overlay})`);
+      else facts.push(`closed by ${why} (fov ${now.fov.toFixed(0)}, overlay hidden)`);
+    };
+    let up = { fov: 0, overlay: false, scoped: false };
+    await quiet('the scope, raised', async () => { up = await open(); });
+    const downPrompt = await promptKey();
+    if (!up.scoped || !up.overlay || Math.abs(up.fov - SCOPE_FOV) > 0.01) problems.push(`the look control did not open the scope (fov ${up.fov}, overlay ${up.overlay})`);
+    else facts.push(`open: fov ${up.fov.toFixed(0)}, overlay shown, prompt "${downPrompt}"`);
+    await key('KeyR');
+    await closedNow('the look control again');
+    await open();
+    await ev('game.equip("cutlass")');
+    await closedNow('the spyglass swapped out for the cutlass');
+    await holdThing('spyglass');
+    await open();
+    await ev('game.equip(null)');
+    await closedNow('the spyglass leaving the hand (no recipe takes the spyglass, so it cannot be combined away: the hand is emptied instead)');
+    await holdThing('spyglass');
+    await open();
+    await key('KeyJ');
+    await closedNow('opening the bag');
+    await key('KeyJ');
+    await open();
+    await key('KeyP');
+    await closedNow('photo mode');
+    await key('KeyP');
+    await wait(300);
+    await open();
+    await ev('api.hud(false)');
+    await closedNow('hiding the HUD');
+    await ev('api.hud(true)');
+    await wait(300);
+    // reload while it is up
+    await open();
+    await resave();
+    const reloaded = { fov: await fov(), overlay: await scopeShown(), scoped: (await voyageState()).scoped, held: (await voyageState()).equipped };
+    if (reloaded.scoped || reloaded.overlay || Math.abs(reloaded.fov - 55) > 0.01) problems.push('the scope was open after a reload');
+    else facts.push(`closed after a reload with the ${reloaded.held} still held (fov ${reloaded.fov.toFixed(0)}, overlay hidden)`);
+    if (!underWay.scoped || Math.abs(underWay.fov - SCOPE_FOV) > 0.01 || !stillScoped || eye > 0.05 || sailedScoped.moved < 10) problems.push(`sailing with the scope up: scoped ${stillScoped}, eye ${eye.toFixed(2)} m from the camera, sailed ${sailedScoped.moved.toFixed(1)} m`);
+    if (!/step off/i.test(underWay.prompt)) problems.push(`sailing with the scope up, the prompt is "${underWay.prompt}", not the step-off prompt`);
+    else facts.push(`while sailing: opens (fov ${underWay.fov.toFixed(0)}, the prompt stays "${underWay.prompt}") and the view follows, the camera ${eye.toFixed(3)} m from the rider's eye after ${sailedScoped.moved.toFixed(0)} m`);
+    // beyond the rubric: inside the lighthouse
+    const room = (await voyageState()).places.logStand;
+    await ev(`ctx.player.obj.place(${room.x}, ${room.z}, 0, ${room.y + 0.5})`);
+    await wait(900);
+    await key('KeyR');
+    await wait(400);
+    const inside = { scoped: (await voyageState()).scoped, fov: await fov() };
+    if (inside.scoped || Math.abs(inside.fov - 55) > 0.01) fail('S24', `(extra: inside the lighthouse) the scope opened in the watch room (fov ${inside.fov})`);
+    else pass('S24', `(extra: inside the lighthouse) in the watch room the look control leaves the room camera alone (fov ${inside.fov.toFixed(0)}, not scoped)`);
+    if (problems.length) fail('S24', problems.join('; '));
+    else pass('S24', facts.join('; '));
+  }
+
+  // ---- S25: all five marks, by the real controls
+  {
+    const problems: string[] = [];
+    const lines: string[] = [];
+    // where each far mark is meant to be seen from; the stack is hidden from the land by the forest, and is looked at from the raft
+    const { LIGHTHOUSE } = await import('../src/world/layout');
+    const vantages: Record<string, [number, number][]> = { isletMark: [[596, 34], [600, 40]], towerMark: [[-320, -290], [-330, -100]], stackMark: [] };
+    const sharp = (await import('sharp')).default;
+    state = await voyageState();
+    await holdThing('spyglass');
+    for (const mark of MARKS.filter((entry) => entry.kind === 'far')) {
+      const at = state.markPlaces[mark.id];
+      let stood = '';
+      if (mark.id === 'stackMark') {
+        // from the raft, on the island's side of the rock
+        const [cx, cz] = LIGHTHOUSE.p;
+        const away = near([cx, cz], [at.x, at.z]);
+        const spot = await ev<number[]>(`return window.__voyage.put(${at.x + ((cx - at.x) / away) * 80}, ${at.z + ((cz - at.z) / away) * 80}, 0)`);
+        await wait(600);
+        stood = `the raft at (${spot[0].toFixed(0)}, ${spot[1].toFixed(0)})`;
+      } else {
+        for (const [x, z] of vantages[mark.id]) {
+          if (!(await ev<boolean>(`return window.__voyage.clear(${x}, ${z}, ${JSON.stringify(at)})`))) continue;
+          await placeAt(x, z, 0);
+          stood = `(${x}, ${z})`;
+          break;
+        }
+      }
+      if (!stood) {
+        problems.push(`${mark.id}: no standing place with a clear view`);
+        continue;
+      }
+      // (beyond the rubric) from the far side of the tower, where the tower hides the board, the mark must not be recorded
+      let hidden = '';
+      if (mark.id === 'towerMark') {
+        const [cx, cz] = LIGHTHOUSE.p;
+        const out = near([cx, cz], [at.x, at.z]);
+        const bx = cx - ((at.x - cx) / out) * 14, bz = cz - ((at.z - cz) / out) * 14;
+        await placeAt(bx, bz, 0);
+        await key('KeyR');
+        await ev(`window.__voyage.aim(${JSON.stringify(at)})`);
+        await wait(1800);
+        const behind = (await voyageState()).marks.includes(mark.id);
+        await key('KeyR');
+        if (behind) problems.push('towerMark was recorded from behind the tower, where its board cannot be seen');
+        hidden = `; from (${bx.toFixed(0)}, ${bz.toFixed(0)}) behind the tower, through the scope: ${behind ? 'recorded' : 'nothing'}`;
+        const [vx, vz] = vantages[mark.id].find(([x, z]) => `(${x}, ${z})` === stood)!;
+        await placeAt(vx, vz, 0);
+      }
+      const from = await player();
+      await ev(`window.__voyage.aim(${JSON.stringify(at)})`);
+      await wait(1500);
+      const unaided = (await voyageState()).marks.includes(mark.id);
+      await key('KeyR');
+      await ev(`window.__voyage.aim(${JSON.stringify(at)})`);
+      await quiet(`recording a mark (${mark.id})`, () => wait(1500));
+      const seen = (await voyageState()).marks.includes(mark.id);
+      // (beyond the rubric) the board's red cross really is in the middle of the glass, not behind a tree
+      await page.screenshot({ path: `${out}/scope-on-${mark.id}.png` });
+      const { data, info } = await sharp(`${out}/scope-on-${mark.id}.png`).extract({ left: 590, top: 310, width: 100, height: 100 }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      let red = 0;
+      for (let i = 0; i < data.length; i += info.channels) if (data[i] > 50 && data[i] > 1.6 * data[i + 1] && data[i] > 1.6 * data[i + 2]) red++;
+      await key('KeyR');
+      if (mark.id === 'stackMark') await ev('game.sailing = false; ctx.player.obj.ride = null; game.raft.put(game.save.raftAt)');
+      if (unaided) problems.push(`${mark.id} was recorded without the spyglass`);
+      if (!seen) problems.push(`${mark.id} was not recorded through the spyglass from ${stood}`);
+      if (red < 100) problems.push(`${mark.id}: only ${red} red pixels in the middle of the glass from ${stood}: the board is hidden or too small`);
+      lines.push(`${mark.id} from ${stood}, ${Math.hypot(from.pos[0] - at.x, from.pos[2] - at.z).toFixed(0)} m away: unaided ${unaided ? 'recorded' : 'nothing'}, through the scope ${seen ? 'recorded' : 'nothing'} with ${red} red pixels of its cross in the middle 100x100 px${hidden}`);
+    }
+    for (const mark of MARKS.filter((entry) => entry.kind === 'near')) {
+      const at = state.markPlaces[mark.id];
+      const have = async () => (await voyageState()).marks.includes(mark.id);
+      await ev(`api.setTime(12)`);
+      await holdThing('torch');
+      await placeAt(at.x, at.z, 0);
+      await wait(700);
+      const byDay = await have();
+      await placeAt(at.x + 30, at.z - 30, 0);
+      await holdThing('spyglass');
+      await ev(`api.setTime(22)`);
+      await placeAt(at.x, at.z, 0);
+      await wait(700);
+      const noTorch = await have();
+      await placeAt(at.x + 30, at.z - 30, 0);
+      await holdThing('torch');
+      await quiet(`recording a mark (${mark.id})`, async () => {
+        await placeAt(at.x, at.z, 0);
+        await wait(700);
+      });
+      const p = await player();
+      const seen = await have();
+      if (byDay || noTorch) problems.push(`${mark.id} was recorded ${byDay ? 'by day' : 'without the torch'}`);
+      if (!seen) problems.push(`${mark.id} was not recorded by torchlight at night (player ${p.state} at ${p.pos})`);
+      lines.push(`${mark.id}: by day with the torch ${byDay ? 'recorded' : 'nothing'}, at night without it ${noTorch ? 'recorded' : 'nothing'}, at night with it ${seen ? 'recorded' : 'nothing'}`);
+    }
+    // a picture of the jetty mark by torchlight, once the banner has gone
+    await wait(5500);
+    await placeAt(state.markPlaces.jettyMark.x, state.markPlaces.jettyMark.z - 2.2, Math.PI);
+    await ev('ctx.cameraRig.pitch = 0.6');
+    await wait(800);
+    await page.screenshot({ path: `${out}/torch-on-the-jetty-mark.png` });
+    state = await voyageState();
+    withBoth = { part: await marksPart(), marks: state.marks.length };
+    if (state.marks.length !== 5) problems.push(`${state.marks.length} of 5 marks recorded`);
+    if (problems.length) fail('S25', problems.join('; '));
+    else pass('S25', `recorded count ${state.marks.length} of 5 by the real controls (${state.marks.join(', ')}) — ${lines.join('; ')}`);
+  }
+
+  // ---- S26: the torch glow, measured
+  {
+    const sharp = (await import('sharp')).default;
+    const problems: string[] = [];
+    await holdThing(null);
+    await ev(`api.setTime(22)`);
+    await placeAt(600, 40, 1.2);
+    // (no banner or message may lie over the patch)
+    await wait(6500);
+    await quiet('the glow, coming on', () => holdThing('torch'));
+    const patch = async (file: string) => {
+      await wait(2000);
+      if ((await shownOnScreen('#hunt .banner.on')) || (await said())) problems.push(`a message is on screen in ${file}`);
+      await page.screenshot({ path: `${out}/${file}` });
+      const { data, info } = await sharp(`${out}/${file}`).extract({ left: 400, top: 470, width: 480, height: 200 }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+      let sum = 0;
+      for (let i = 0; i < data.length; i += info.channels) sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      return sum / (data.length / info.channels);
+    };
+    const lit = await patch('glow-torch.png');
+    const glowOn = (await voyageState()).glow;
+    await holdThing(null);
+    const dark = await patch('glow-no-torch.png');
+    const glowSwapped = (await voyageState()).glow;
+    const ratio = lit / dark;
+    if (!glowOn) problems.push('the glow is off at night with the torch held on the beach');
+    if (glowSwapped) problems.push('the glow stayed on with the torch put away');
+    if (!(ratio >= 1.3 && ratio <= 4)) problems.push(`patch luminance ${lit.toFixed(1)} with the torch, ${dark.toFixed(1)} without: ratio ${ratio.toFixed(2)} is outside 1.3 to 4`);
+    await holdThing('torch');
+    const parked = () => ev<number>('return game.glow.mesh.position.y');
+    // swimming, at night
+    await placeAt(700, 110, 0);
+    await wait(1500);
+    const swim = { state: (await player()).state, glow: (await voyageState()).glow, y: await parked() };
+    if (swim.state !== 'swim' || swim.glow || swim.y > -100) problems.push(`swimming: state ${swim.state}, glow ${swim.glow}, disc at y ${swim.y.toFixed(0)}`);
+    // sailing, at night
+    await manual(true);
+    await ev('window.__voyage.put(700, 110, 1.57)');
+    await stepGame(10);
+    const sail = { glow: (await voyageState()).glow, y: await parked() };
+    await ev('window.__voyage.put(650, 34, 1.57)');
+    await key('KeyE');
+    await stepGame(10);
+    await manual(false);
+    if (sail.glow || sail.y > -100) problems.push(`sailing: glow ${sail.glow}, disc at y ${sail.y.toFixed(0)}`);
+    if ((await voyageState()).sailing) problems.push('could not step off at the beach berth after the sailing case');
+    // by day
+    await ev(`api.setTime(12)`);
+    await placeAt(600, 40, 1.2);
+    await wait(600);
+    const day = { glow: (await voyageState()).glow, y: await parked() };
+    if (day.glow || day.y > -100) problems.push(`by day: glow ${day.glow}, disc at y ${day.y.toFixed(0)}`);
+    record.glow = { lit, dark, ratio };
+    if (problems.length) fail('S26', problems.join('; '));
+    else {
+      pass('S26', `standing at (600, 40) facing 1.2 rad on the open beach, clock frozen at 22:00, clear, 2 s settled: mean luminance of the 480x200 px patch at the feet ${lit.toFixed(1)} with the torch held, ${dark.toFixed(1)} with it put away, ratio ${ratio.toFixed(2)} (allowed 1.3 to 4)`);
+      pass('S26', `the glow is hidden (state().glow false, the disc parked at y ${day.y.toFixed(0)}) by day with the torch held, while swimming at night (y ${swim.y.toFixed(0)}), while sailing at night (y ${sail.y.toFixed(0)}), and after the torch is swapped out of the hand`);
+    }
+  }
+
+  // ---- S23h: a rest leaves the raft where it is
+  {
+    const before = (await voyageState()).raftAt!;
+    await standBeside((await voyageState()).rests.villageBench);
+    await wait(300);
+    const prompt = await promptKey();
+    await key('KeyE');
+    await wait(500);
+    const after = (await voyageState()).raftAt!;
+    if (prompt.includes('Rest') && before.join() === after.join()) pass('S23', `(h) "${prompt}" at the village bench: the raft stays at (${after[0].toFixed(1)}, ${after[1].toFixed(1)})`);
+    else fail('S23', `(h) prompt "${prompt}", raft before ${before}, after ${after}`);
+    await ev(`api.setTime(12)`);
+  }
+
+  // ---- S27 (second half): the chest opens, the sail is faster
+  {
+    await standBeside((await voyageState()).captainChest);
+    await wait(300);
+    let message = '';
+    await quiet('the chest, opened', async () => {
+      await key('KeyE');
+      await wait(300);
+      message = await page.evaluate(() => document.querySelector<HTMLElement>('#hunt .banner')?.textContent ?? '');
+    });
+    const bag = (await voyageState()).bag;
+    await manual(true);
+    await ev('window.__voyage.put(960, 150, 0)');
+    await voyageRun(0, 3);
+    const fast = await voyageRun(0, 5);
+    const sailSpeed = fast.moved / 5;
+    await ev('window.__voyage.put(650, 34, 1.57)');
+    await key('KeyE');
+    await stepGame(10);
+    await manual(false);
+    record.speeds = { plainSpeed, sailSpeed };
+    const within = (speed: number, want: number) => Math.abs(speed - want) <= want * 0.1;
+    const shut = chestPrompt === "E|Open the captain's chest" && shutMessage.includes('five marks') && !shutBag;
+    if (shut && bag.includes('sail') && within(plainSpeed, RAFT_SPEED.plain) && within(sailSpeed, RAFT_SPEED.sail)) pass('S27', `before the marks the chest (stood ${chestStand.push.toFixed(2)} m off its place) says "${shutMessage}" and gives nothing; after all five it opens ("${message}") and the sail is in the bag; fixed-step speeds: without the sail ${plain.moved.toFixed(1)} m in 5 s = ${plainSpeed.toFixed(2)} m/s (allowed 5.4 to 6.6), with it ${fast.moved.toFixed(1)} m in 5 s = ${sailSpeed.toFixed(2)} m/s (allowed 8.1 to 9.9)`);
+    else fail('S27', `shut before: ${shut} (prompt "${chestPrompt}", "${shutMessage}"); sail in the bag after: ${bag.includes('sail')}; speeds ${plainSpeed.toFixed(2)} and ${sailSpeed.toFixed(2)} m/s`);
+  }
+
+  // ---- S22, second voyage: the village to the skerry, and on foot to the captain's locker
+  {
+    state = await voyageState();
+    const village = MOORINGS[1];
+    const post = state.moorings[village.id];
+    const away = near(village.at, village.berth);
+    await placeAt(post.x + ((village.at[0] - village.berth[0]) / away) * 1.1, post.z + ((village.at[1] - village.berth[1]) / away) * 1.1, 0);
+    await wait(300);
+    await key('KeyE');
+    await wait(300);
+    const second = await sailBetween('village to the skerry', MOORINGS[3], quiet, note);
+    record.voyage2 = second;
+    await page.screenshot({ path: `${out}/ashore-on-the-skerry.png` });
+    const locker = state.places.shelter;
+    await manual(true);
+    for (let i = 0; i < 40; i++) {
+      const p = await player();
+      if (near([p.pos[0], p.pos[2]], [locker.x, locker.z]) < 2) break;
+      await ev(`api.act('run', 0.6, ${Math.atan2(locker.x - p.pos[0], -(locker.z - p.pos[2]))})`);
+      await stepGame(15);
+    }
+    await manual(false);
+    await wait(300);
+    const p = await player();
+    const reach = Math.hypot(p.pos[0] - locker.x, p.pos[2] - locker.z, (p.pos[1] - locker.y) * 0.5);
+    const problems = [...first.problems, ...second.problems];
+    if (reach >= 2.6) problems.push(`after landing on the skerry the player got to ${reach.toFixed(1)} m from the locker (reach is 2.6 m)`);
+    if (problems.length) fail('S22', problems.join('; '));
+    else {
+      pass('S22', first.line);
+      pass('S22', `${second.line}; then on foot the player came to ${reach.toFixed(2)} m from the captain's locker place (within reach: under 2.6 m), state ${p.state}`);
+    }
+  }
+
+  // ---- S33 (second half), S23e and S23f again: a new hunt while sailing
+  {
+    await climbAboard();
+    const aboard = (await voyageState()).sailing;
+    await openBag();
+    await page.click('#hunt [data-action="newHunt"]');
+    await page.click('#hunt [data-action="newHunt"]');
+    await wait(500);
+    const after = await voyageState();
+    const p = await player();
+    const ground = await ev<number>(`return ctx.hf.height(${p.pos[0]}, ${p.pos[2]})`);
+    if (aboard && !after.sailing && !after.raft && !after.raftAt && after.marks.length === 0 && !after.bag.includes('raft') && p.state !== 'swim' && ground > -1) pass('S23', `(e) a new hunt while sailing: the player is ${p.state} at (${p.pos[0].toFixed(0)}, ${p.pos[2].toFixed(0)}) where the bed is ${ground.toFixed(2)} m, no raft, no marks`);
+    else fail('S23', `(e) aboard ${aboard}; after: sailing ${after.sailing}, raft ${JSON.stringify(after.raft)}, marks ${after.marks.length}, player ${p.state}, bed ${ground.toFixed(2)}`);
+    const withNeither = await marksPart();
+    // a raft that was made and never put in the water is found at the nearest mooring after a reload (this save also has the torch and no spyglass)
+    await reload({ seed: 3, found: [], equipped: null, finder: false, made: ['raft', 'torch'], used: [], step: 0, difficulty: 'easy' });
+    const loaded = await voyageState();
+    const withTorch = { part: await marksPart(), bag: loaded.bag.includes('torch') && !loaded.bag.includes('spyglass'), marks: loaded.marks.length };
+    const shows = (entry: { part: { hints: number; count: number } | null; marks: number }) => !!entry.part && entry.part.hints === 5 && entry.part.count === entry.marks;
+    const tell = (entry: { part: { hints: number; count: number } | null; marks: number }) => (entry.part ? `the part with ${entry.part.hints} hints and the count ${entry.part.count} (marks recorded: ${entry.marks})` : 'no part');
+    if (withSpyglass.bag && shows(withSpyglass) && withTorch.bag && shows(withTorch) && shows(withBoth) && withBoth.marks === 5 && !withNeither) {
+      pass('S33', `(spyglass only in the bag) the bag shows ${tell(withSpyglass)}`);
+      pass('S33', `(torch only in the bag) the bag shows ${tell(withTorch)}`);
+      pass('S33', `(both, after the five marks) the bag shows ${tell(withBoth)}`);
+      pass('S33', `(neither, a new hunt's bag) the captain's marks part is absent`);
+    } else fail('S33', `spyglass only: ${tell(withSpyglass)}; torch only: ${tell(withTorch)}; both: ${tell(withBoth)}; neither: ${withNeither ? 'part present' : 'absent'}`);
+    const off = loaded.raftAt ? near(loaded.raftAt, beach.berth) : Infinity;
+    if (fOk && off <= 4 && loaded.raft) pass('S23', `${fLine}; (extra: after a reload) a saved raft with no place floats ${off.toFixed(1)} m from the berth nearest the spawn beach`);
+    else fail('S23', `${fLine}; after a reload ${off.toFixed(1)} m`);
+  }
+
+  // ---- S28
+  await sameLights();
+  for (const kind of ['boarding', 'sailing', 'stepping off', 'bringing the raft', 'the scope', 'the glow', 'recording a mark', 'the chest']) {
+    const measured = actions.filter((entry) => entry.name.startsWith(kind));
+    const text = measured.map((entry) => `${entry.name} ${entry.before}>${entry.after}`).join('; ');
+    if (!measured.length) fail('S28', `(${kind}) was never measured`);
+    else if (measured.some((entry) => entry.after !== entry.before || !entry.lights) || lightProblems) fail('S28', `(${kind}) compiled a pipeline or changed the lights: ${text}`);
+    else pass('S28', `(${kind}) pipelines before>after, equal each time: ${text}; the set of ${lights.length} light uuids is unchanged after each`);
+  }
+  const errors = pageErrors();
+  if (errors.length) fail('walk', `page errors in the raft section: ${errors.join(' | ')}`);
+  measurements.voyage = record;
+  console.log(`raft and tools section: ${((Date.now() - started) / 1000).toFixed(0)} s`);
+}
+
 try {
-  if (a.has('smoke')) {
+  if (a.get('only', '') === 'raft') {
+    await boot('tod=noon');
+    await raftAndTools();
+    writeFileSync(`${out}/measurements-raft.json`, JSON.stringify(measurements, null, 2));
+  } else if (a.has('record-motion') || a.get('only', '') === 'motion') {
+    await checkMotion();
+  } else if (a.has('smoke')) {
     await boot('tod=noon');
     const state = await game();
     const errors = pageErrors();
@@ -528,6 +1407,8 @@ try {
     await boot('tod=noon');
     await playStory('easy');
     await playStory('hard');
+    await checkMotion();
+    await raftAndTools();
     if (!pipelineProblems) pass('S12', `same lights before and after; no scenery step compiled a pipeline (before>after: ${pipelineLog.join('; ')})`);
     // S15, second half: a load with the HUD off never shows the compass
     await boot('tod=noon&hud=0');

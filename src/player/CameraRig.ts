@@ -58,7 +58,36 @@ export class CameraRig {
   private iSmooth = new THREE.Vector3();
   private iLook = new THREE.Vector3();
 
+  /** the field of view through the spyglass while it is at the eye, else 0 */
+  private scopeFov = 0;
+
   constructor(readonly camera: THREE.PerspectiveCamera, private world: CamWorld) {}
+
+  get scoped() {
+    return this.scopeFov > 0;
+  }
+
+  /**
+   * Look through a spyglass (`fov` degrees), or put it down (0). It can only be raised while the camera follows the
+   * player outdoors; it comes down by itself when that stops being so. Returns whether it is up.
+   */
+  /** the spyglass can be raised here: following the player, out of doors */
+  get canScope() {
+    return this.mode === 'follow' && !this.inside;
+  }
+
+  setScope(fov: number) {
+    if (fov > 0) {
+      if (this.canScope) this.scopeFov = fov;
+      return this.scoped;
+    }
+    if (this.scoped) {
+      this.scopeFov = 0;
+      this.camera.fov = this.baseFov;
+      this.camera.updateProjectionMatrix();
+    }
+    return false;
+  }
 
   set(m: string | { pos: number[]; target: number[]; fov?: number } | { mode: 'orbit'; center: number[]; yaw?: number; pitch?: number; dist?: number; speed?: number }) {
     if (typeof m === 'string') {
@@ -111,13 +140,16 @@ export class CameraRig {
 
   update(dt: number, intent: Intent, playerPos: THREE.Vector3, playerSpeed: number, playerHeading = this.yaw) {
     const cam = this.camera;
+    if (this.scoped && this.mode !== 'follow') this.setScope(0);
     if (this.mode === 'pose') {
       cam.position.copy(this.posePos);
       cam.lookAt(this.poseTarget);
       return;
     }
-    this.yaw += intent.lookX;
-    this.pitch = THREE.MathUtils.clamp(this.pitch - intent.lookY, -1.25, 1.35);
+    // (through the spyglass the view turns as much slower as it is narrower)
+    const look = this.scoped ? this.scopeFov / this.baseFov : 1;
+    this.yaw += intent.lookX * look;
+    this.pitch = THREE.MathUtils.clamp(this.pitch - intent.lookY * look, -1.25, 1.35);
     if (Math.abs(intent.lookX) + Math.abs(intent.lookY) > 1e-4) this.idleLook = 0;
     else this.idleLook += dt;
     if (this.mode === 'free') {
@@ -152,6 +184,7 @@ export class CameraRig {
     // enclosed rooms (the lighthouse stair and watch room): a room camera, blended in and out
     const inside = !!this.world.interior?.(playerPos, this.iPos, this.iTarget);
     if (inside !== this.inside) {
+      if (inside) this.setScope(0);
       this.startBlend();
       this.inside = inside;
       if (inside) {
@@ -171,6 +204,18 @@ export class CameraRig {
       cam.position.copy(this.iSmooth);
       cam.lookAt(this.iLook);
       this.applyBlend(dt);
+      return;
+    }
+    if (this.scoped) {
+      // the spyglass: the camera is the player's eye
+      this.smoothTarget.copy(this.target);
+      const cp = Math.cos(this.pitch);
+      cam.position.copy(this.target);
+      cam.lookAt(tmp.set(Math.sin(this.yaw) * cp, -Math.sin(this.pitch), -Math.cos(this.yaw) * cp).add(this.target));
+      if (cam.fov !== this.scopeFov) {
+        cam.fov = this.scopeFov;
+        cam.updateProjectionMatrix();
+      }
       return;
     }
     this.dist = THREE.MathUtils.clamp(this.dist + intent.zoom * 0.45, 1.6, 9);

@@ -26,6 +26,8 @@ export class Lighthouse {
   readonly lampPos = new THREE.Vector3();
   /** top of the gallery deck (and the watch-room floor) */
   readonly galleryY: number;
+  /** the keeper's house: the middle of its back wall's outer face at floor height, and the way that wall faces (x, z) */
+  readonly keeperWall = { at: new THREE.Vector3(), out: [0, -1] as [number, number] };
   readonly baseY: number;
   /** angle (atan2(dz, dx)) of the door at the foot of the tower and of the gallery door */
   readonly doorA = -0.4;
@@ -451,6 +453,8 @@ export class Lighthouse {
     const glass = flat([0.026, 0.03, 0.035], 0.05, 0);
     glass.emissiveNode = vec3(1.0, 0.6, 0.28).mul(lighthouseU.on.mul(2.6));
     const floor = g + 0.35;
+    this.keeperWall.at.copy(P(0, floor, -D / 2));
+    this.keeperWall.out = [-s, -c];
     // plinth
     kb.add(stone, box(W + 0.25, 0.75, D + 0.25, P(0, g - 0.02, 0), [0, rot, 0], 1.2, 0.85));
     // walls with openings: along local x at lz = +-D/2 (front has the door), ends along z at lx = +-W/2

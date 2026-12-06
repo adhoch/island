@@ -36,6 +36,8 @@ export interface JournalMore {
   note: number[] | null;
   /** the signs the player can read (Hard, with the whole cipher key) */
   key: number[] | null;
+  /** the captain's marks, once the player has the spyglass or the torch: a hint for each, and whether it is seen */
+  marks: { hint: string; seen: boolean }[] | null;
 }
 
 export interface JournalActions {
@@ -64,8 +66,11 @@ const CSS = `
   #hunt .helper i { display: block; width: 0; height: 0; margin: 2px auto 8px; border-left: 15px solid transparent; border-right: 15px solid transparent; border-bottom: 34px solid #ffd45a; }
   #hunt .book { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(12, 8, 4, 0.55); pointer-events: auto; }
   #hunt .book.on { display: flex; }
-  #hunt .page { width: min(720px, 94vw); max-height: 90vh; overflow: auto; padding: 22px; border-radius: 20px; background: #f6efe2; color: #2a1c10; box-sizing: border-box; }
+  #hunt .page { width: min(720px, 94vw); max-height: 90vh; overflow: auto; overscroll-behavior: contain; padding: 22px; border-radius: 20px; background: #f6efe2; color: #2a1c10; box-sizing: border-box; }
   #hunt .page h2 { margin: 18px 0 4px; font-size: 22px; }
+  #hunt .marks ul { margin: 6px 0 0; padding-left: 22px; }
+  #hunt .marks li { margin: 3px 0; }
+  #hunt .marks li.seen { color: #2f6b3a; font-weight: 700; }
   #hunt .page h2:first-child { margin-top: 0; font-size: 24px; }
   #hunt .page p.sub { margin: 0 0 12px; opacity: 0.7; }
   #hunt .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
@@ -209,14 +214,15 @@ export class Journal {
   }
 
   /** the line that says what the grab key does here ("Pick up the Slingshot"); null hides it */
-  setPrompt(action: string | null, touch: boolean) {
+  /** `control` is what does it: the grab control, or the look control (the spyglass) */
+  setPrompt(action: string | null, touch: boolean, control: 'grab' | 'look' = 'grab') {
     if (!action) {
       this.prompt.style.opacity = '0';
       return;
     }
     this.prompt.replaceChildren();
     const key = document.createElement('b');
-    key.textContent = touch ? 'Grab' : 'E';
+    key.textContent = control === 'look' ? (touch ? 'Look' : 'R') : touch ? 'Grab' : 'E';
     this.prompt.append(key, action);
     this.prompt.style.opacity = '1';
   }
@@ -384,6 +390,18 @@ export class Journal {
           box.append(words);
           parts.push(box);
         });
+      }
+      if (more.marks) {
+        const seen = more.marks.filter((mark) => mark.seen).length;
+        const section = el('div', '', 'marks');
+        section.append(
+          el('h2', "The captain's marks"),
+          el('p', `The captain left five marks round the island. You have seen ${seen} of 5. Three are far away: hold the spyglass and look through it. Two only show at night: hold the torch and stand close. See all five and his chest on the little palm island will open.`, 'sub'),
+        );
+        const list = el('ul');
+        for (const mark of more.marks) list.append(el('li', mark.seen ? `Seen! ${mark.hint}` : mark.hint, mark.seen ? 'seen' : ''));
+        section.append(list);
+        parts.push(section);
       }
       if (more.others.length) {
         const others = el('div', '', 'cards');

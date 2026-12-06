@@ -34,6 +34,11 @@ const SWIM_SINK = 1.18;
 
 interface Clip { action: THREE.AnimationAction; duration: number }
 
+/** a layer no camera draws */
+const UNSEEN_LAYER = 31;
+const toSeenLayer = (part: THREE.Object3D) => part.layers.set(0);
+const toUnseenLayer = (part: THREE.Object3D) => part.layers.set(UNSEEN_LAYER);
+
 export class Player {
   readonly root = new THREE.Group();
   private model!: THREE.Object3D;
@@ -54,6 +59,11 @@ export class Player {
   waterDepth = 0;
   waterLevel = -Infinity;
   onStep: ((e: StepEvent) => void) | null = null;
+  /**
+   * Carried by something that floats (the raft): while set, the player stands at this pose and does not walk, swim or
+   * sink. Whoever sets it moves it each frame before `update`, and clears it to put the player down.
+   */
+  ride: { x: number; y: number; z: number; heading: number } | null = null;
   onSplash: ((strength: number, pos: THREE.Vector3) => void) | null = null;
   /** sea-surface sampler (waves), set by main */
   seaAt: ((x: number, z: number) => number) | null = null;
@@ -202,6 +212,18 @@ export class Player {
 
   update(dt: number, intent: Intent, camYaw: number) {
     if (!this.ready) return;
+    if (this.ride) {
+      this.pos.set(this.ride.x, this.ride.y, this.ride.z);
+      this.vel.set(0, 0, 0);
+      this.heading = this.moveA = this.ride.heading;
+      this.bank = 0;
+      this.crouchT = -1;
+      this.state = 'ground';
+      this.surface = 'wood';
+      this.waterDepth = 0;
+      this.settle(dt);
+      return;
+    }
     const refYaw = intent.worldYaw ?? camYaw;
     const fwdX = Math.sin(refYaw), fwdZ = -Math.cos(refYaw);
     const rightX = Math.cos(refYaw), rightZ = Math.sin(refYaw);
@@ -359,6 +381,11 @@ export class Player {
       }
     }
     this.surface = this.surfaceUnderfoot(g.surf);
+    this.settle(dt);
+  }
+
+  /** after this frame's movement (walked, swum or carried): wetness, prints, animation, the pose on the ground */
+  private settle(dt: number) {
     this.speed = Math.hypot(this.vel.x, this.vel.z);
     // wet after swimming, slowly drying
     const inWater = this.state === 'swim' ? 1 : this.waterDepth > 0.3 ? 0.6 : 0;
@@ -382,7 +409,8 @@ export class Player {
     this.syncRoot();
     if (this.pose) {
       // the feet follow the ground while standing and walking, not in the air or the water
-      const plantWant = this.state === 'ground' && this.waterDepth < 0.6 && this.crouchT < 0 ? 1 : 0;
+      // (nor on the raft, where the ground under the deck is the sea bed)
+      const plantWant = this.state === 'ground' && this.waterDepth < 0.6 && this.crouchT < 0 && !this.ride ? 1 : 0;
       this.plant += (plantWant - this.plant) * (1 - Math.exp(-dt * (plantWant > this.plant ? 10 : 25)));
       this.pose.update({
         dt,
@@ -448,11 +476,16 @@ export class Player {
   readonly shadows = new THREE.Group();
   private updateContact() {
     if (!this.contact) return;
-    const show = this.state !== 'swim' && this.waterDepth < 0.08;
+    const show = this.state !== 'swim' && this.waterDepth < 0.08 && !this.ride;
     this.contact.update(show, (x, z, y) => {
       const g = this.groundAt(x, z, y + 0.4);
       return { y: g.y, n: g.onSurface ? UP : this.hf.normal(x, z) };
     });
+  }
+
+  /** draw the player (and whatever is in the hand), or not: through the spyglass the camera is the player's eye */
+  seen(show: boolean) {
+    this.root.traverse(show ? toSeenLayer : toUnseenLayer);
   }
 
   private syncRoot() {

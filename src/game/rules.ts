@@ -7,6 +7,7 @@
  */
 import { ITEMS, RECIPES, has, holdable, thing } from './items';
 import type { SaveData } from './Save';
+import { CHEST, MARKS, MOORINGS, NIGHT_FOR_TORCH } from './voyage';
 import { DIAL, PLACES, SIGHT_BEARING, SIGHT_TOLERANCE, STEPS, bearingDifference, type MessageId, type Place, type StoryStep } from './story';
 
 export interface Outcome {
@@ -95,6 +96,40 @@ export function actStep(save: SaveData, stepId: string, context: ActContext): Ou
     return advance(save, step, { used: [...save.used, 'signalLens'] });
   }
   return advance(save, step);
+}
+
+/** call the raft to a mooring post: it floats at the post's berth */
+export function bringRaft(save: SaveData, mooringId: string): Outcome {
+  const mooring = MOORINGS.find((entry) => entry.id === mooringId);
+  if (!mooring) return refused(save);
+  if (!has(save).includes('raft')) return refused(save, 'noRaft');
+  if (save.raftAt && save.raftAt.every((value, i) => value === mooring.berth[i])) return refused(save, 'raftHere');
+  return { save: { ...save, raftAt: [...mooring.berth] }, ok: true, message: null, gave: [] };
+}
+
+export interface SeeContext {
+  /** looking at the mark through the spyglass */
+  scoped: boolean;
+  /** standing by the mark with the torch in the hand */
+  torch: boolean;
+  /** 0 by day, 1 at night */
+  night: number;
+}
+
+/** record one of the captain's marks: a far one through the spyglass, a near one by torchlight after dark */
+export function seeMark(save: SaveData, markId: string, context: SeeContext): Outcome {
+  const mark = MARKS.find((entry) => entry.id === markId);
+  if (!mark || save.marks.includes(markId)) return refused(save);
+  const shown = mark.kind === 'far' ? context.scoped : context.torch && context.night >= NIGHT_FOR_TORCH;
+  if (!shown) return refused(save);
+  return { save: { ...save, marks: [...save.marks, markId] }, ok: true, message: null, gave: [] };
+}
+
+/** the captain's chest opens for whoever has seen all five marks, once */
+export function openChest(save: SaveData): Outcome {
+  if (CHEST.gives.every((id) => save.made.includes(id))) return refused(save, 'chestEmpty');
+  if (MARKS.some((mark) => !save.marks.includes(mark.id))) return refused(save, 'chestLocked');
+  return { save: { ...save, made: [...save.made, ...CHEST.gives] }, ok: true, message: null, gave: CHEST.gives };
 }
 
 /** every move open now: the waiting story step, and each pair in the bag that combines */

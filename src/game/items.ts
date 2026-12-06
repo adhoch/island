@@ -210,6 +210,54 @@ export const ITEMS: ItemDef[] = [
       { at: [-447, 286], clue: 'Between the huts of the fishing village.' },
     ],
   },
+  {
+    id: 'logs',
+    name: 'Driftwood Logs',
+    blurb: 'Three fat logs that float. They need tying together.',
+    kind: 'part',
+    grip: HELD,
+    spots: [
+      { at: [604, 70], clue: 'At the south end of the beach where you woke up.' },
+      { at: [620, -60], clue: 'At the north end of the beach where you woke up.' },
+      { at: [-500, 362], clue: 'On the sand at the far side of the fishing village.' },
+    ],
+  },
+  {
+    id: 'rope',
+    name: 'Coil of Rope',
+    blurb: 'Thick rope from a fishing boat. Strong enough to tie logs.',
+    kind: 'part',
+    grip: HELD,
+    spots: [
+      { at: [-432, 350], clue: 'On the village beach, where the boats are pulled up.' },
+      { at: [-440, 310], clue: 'Behind the big house in the fishing village.' },
+      { at: [-396, 360], clue: 'Down by the water, east of the fishing village.' },
+    ],
+  },
+  {
+    id: 'plank',
+    name: 'Flat Plank',
+    blurb: 'A short, flat board. It would push water well.',
+    kind: 'part',
+    grip: HELD,
+    spots: [
+      { at: [-478, 356], clue: 'On the village beach, past the fire.' },
+      { at: [596, 10], clue: 'On the beach where you woke up, near the trees.' },
+      { at: [350, 30], clue: 'In the jungle, beside the trail.' },
+    ],
+  },
+  {
+    id: 'handle',
+    name: 'Long Handle',
+    blurb: 'A smooth pole as tall as you. It needs a blade.',
+    kind: 'part',
+    grip: HELD,
+    spots: [
+      { at: [372, 5], clue: 'In the jungle, a little way off the trail.' },
+      { at: [196, -20], clue: 'On the bank of the waterfall pool.' },
+      { at: [-400, 330], clue: 'At the edge of the fishing village.' },
+    ],
+  },
 ];
 
 /** things with no hiding place: made by combining, or given by the keeper's log (see story.ts) */
@@ -217,7 +265,7 @@ export const MADE: Thing[] = [
   { id: 'pole', name: 'Fishing Pole', blurb: 'A stick with a line. It still needs a hook.', kind: 'part', grip: HELD },
   { id: 'rod', name: 'Fishing Rod', blurb: 'Stick, cord and hook. Ready for the jetty.', kind: 'tool', model: 'assets/hunt/rod.glb', grip: HELD },
   { id: 'bowArrows', name: 'Bow and Arrows', blurb: 'The bow, and something to shoot.', kind: 'weapon', grip: HELD },
-  { id: 'torch', name: 'Torch', blurb: 'Driftwood wrapped in an oily rag. It glows.', kind: 'tool', grip: HELD },
+  { id: 'torch', name: 'Torch', blurb: 'Driftwood wrapped in an oily rag. Hold it at night: it lights the ground, and shows marks the day hides.', kind: 'tool', grip: HELD },
   { id: 'tornLeft', name: 'Torn Page (left half)', blurb: 'Half of a drawing. The tear runs down the right side.', kind: 'story', grip: HELD },
   { id: 'tornRight', name: 'Torn Page (right half)', blurb: 'Half of a drawing. The tear runs down the left side.', kind: 'story', grip: HELD },
   { id: 'map', name: "Keeper's Map", blurb: 'Both halves together: the whole island, with the keeper\'s marks.', kind: 'story', grip: HELD },
@@ -229,7 +277,11 @@ export const MADE: Thing[] = [
   { id: 'signalLens', name: 'Signal Lens', blurb: 'The lens in its ring. It fits the lighthouse dial.', kind: 'story', grip: HELD },
   { id: 'note', name: 'Secret Note', blurb: "The keeper's last entry, written in signs.", kind: 'story', grip: HELD },
   { id: 'cutlass', name: "Captain's Cutlass", blurb: 'A curved sea sword, a present from the captain.', kind: 'weapon', model: 'assets/hunt/cutlass.glb', grip: HELD },
-  { id: 'spyglass', name: 'Spyglass', blurb: 'The captain watched the whole island through this.', kind: 'tool', model: 'assets/hunt/spyglass.glb', grip: HELD },
+  { id: 'spyglass', name: 'Spyglass', blurb: 'Hold it and look through it: far things come close. Some marks can only be seen this way.', kind: 'tool', model: 'assets/hunt/spyglass.glb', grip: HELD },
+  { id: 'hull', name: 'Raft Hull', blurb: 'Logs tied side by side. It floats, but there is nothing to steer it with.', kind: 'part', grip: HELD },
+  { id: 'paddle', name: 'Paddle', blurb: 'A plank on a long handle, for pushing a raft along.', kind: 'part', grip: HELD },
+  { id: 'raft', name: 'Raft', blurb: 'Your own raft. It waits in the water by the nearest mooring post.', kind: 'part', grip: HELD },
+  { id: 'sail', name: 'Sail', blurb: "The captain's old sail. With it up, the raft goes much faster.", kind: 'part', grip: HELD },
 ];
 
 export const RECIPES: Recipe[] = [
@@ -240,6 +292,9 @@ export const RECIPES: Recipe[] = [
   { inputs: ['pole', 'hook'], output: 'rod' },
   { inputs: ['bow', 'quiver'], output: 'bowArrows' },
   { inputs: ['driftwood', 'rag'], output: 'torch' },
+  { inputs: ['logs', 'rope'], output: 'hull' },
+  { inputs: ['plank', 'handle'], output: 'paddle' },
+  { inputs: ['hull', 'paddle'], output: 'raft' },
 ];
 
 const THINGS = new Map<string, Thing>([...ITEMS, ...MADE].map((t) => [t.id, t]));

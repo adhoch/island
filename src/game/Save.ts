@@ -22,11 +22,18 @@ export interface SaveData {
   /** how many steps of the story are done */
   step: number;
   difficulty: Difficulty;
+  /** where the raft floats (x, z, heading); null when there is none, or it is built and not yet put in the water */
+  raftAt: [number, number, number] | null;
+  /** the captain's marks seen */
+  marks: string[];
 }
 
 export function freshSave(): SaveData {
-  return { seed: Math.floor(Math.random() * 1e9), found: [], equipped: null, finder: true, made: [], used: [], step: 0, difficulty: 'easy' };
+  return { seed: Math.floor(Math.random() * 1e9), found: [], equipped: null, finder: true, made: [], used: [], step: 0, difficulty: 'easy', raftAt: null, marks: [] };
 }
+
+const pose = (v: unknown): [number, number, number] | null =>
+  Array.isArray(v) && v.length === 3 && v.every((n) => typeof n === 'number' && Number.isFinite(n)) ? [v[0], v[1], v[2]] : null;
 
 const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
@@ -44,6 +51,8 @@ export function parseSave(value: unknown): SaveData | null {
     used: strings(d.used),
     step: typeof d.step === 'number' && d.step > 0 ? Math.floor(d.step) : 0,
     difficulty: d.difficulty === 'hard' ? 'hard' : 'easy',
+    raftAt: pose(d.raftAt),
+    marks: strings(d.marks),
   };
 }
 

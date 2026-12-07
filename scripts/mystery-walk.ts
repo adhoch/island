@@ -49,6 +49,10 @@ const ev = <T>(source: string) => page.evaluate(`(async () => { const api = wind
 
 const SAVE_KEY = 'island-hunt-v1';
 const wait = (ms: number) => page.waitForTimeout(ms);
+/** WALK_TRACE=1 prints where the walk is, for finding a stall */
+const trace = (text: string) => {
+  if (process.env.WALK_TRACE) console.log(`  [${new Date().toISOString().slice(11, 19)}] ${text}`);
+};
 const key = async (code: string) => {
   await page.keyboard.press(code);
   await wait(250);
@@ -59,6 +63,7 @@ interface GameState {
   hidden: { id: string; x: number; y: number; z: number }[];
   places: Record<string, { x: number; y: number; z: number }>;
   rests: Record<string, { x: number; y: number; z: number }>;
+  reading: boolean; locking: boolean; marks: string[]; marksLit: boolean; markCells: Record<string, string[]>;
 }
 const game = () => ev<GameState>('return game.state()');
 const player = () => ev<PlayerState>('return api.player()');
@@ -244,6 +249,8 @@ async function checkSwim(state: GameState) {
 }
 
 const pipelineLog: string[] = [];
+/** every action that went through noCompile, for S57 */
+const compileLog: { name: string; before: number; after: number }[] = [];
 let pipelineProblems = 0;
 /** S12(b): a scenery step must not compile anything */
 async function noCompile(name: string, action: () => Promise<void>) {
@@ -253,6 +260,7 @@ async function noCompile(name: string, action: () => Promise<void>) {
   await wait(600);
   const after = await pipelines();
   pipelineLog.push(`${name} ${before}>${after}`);
+  compileLog.push({ name, before, after });
   if (after > before) {
     pipelineProblems++;
     fail('S12', `(b) ${name} compiled ${after - before} pipelines (${before} before, ${after} after)`);
@@ -265,17 +273,31 @@ async function openBag() {
 async function closeBag() {
   if (await shownOnScreen('#hunt .book.on')) await key('KeyJ');
 }
-async function combineInBag(a: string, b: string) {
+/** the book is showing a page of the keeper's log (the reading view) */
+const readingShown = () => page.evaluate(() => {
+  const book = document.querySelector<HTMLElement>('#hunt .book.on'), view = document.querySelector<HTMLElement>('#hunt .page[data-view="page"]');
+  return !!book && !!view && getComputedStyle(book).display !== 'none';
+});
+/** close the reading view with the bag's key, if it is open */
+async function closePage() {
+  if (await readingShown()) await key('KeyJ');
+}
+/** join two things in the bag; a page the join earns (the map) goes to `onPage` to be read and closed, else it is just closed */
+async function combineInBag(a: string, b: string, onPage?: () => Promise<void>) {
+  trace(`combine ${a} ${b}`);
   await openBag();
   await page.click('#hunt [data-action="combine"]');
   await page.click(`#hunt [data-thing="${a}"]`);
   await page.click(`#hunt [data-thing="${b}"]`);
   await wait(250);
-  await closeBag();
+  if (onPage) await onPage();
+  else if (await readingShown()) await closePage();
+  else await closeBag();
 }
 
 /** stand at the waiting step's place and press the grab key */
-async function doStep(id: string, yaw?: number) {
+async function doStep(id: string, yaw?: number, onPage?: () => Promise<void>) {
+  trace(`doStep ${id}`);
   const state = await game();
   if (state.next !== id) throw new Error(`expected to be waiting for ${id}, the story waits for ${state.next}`);
   const place = (await import('../src/game/story')).STEPS.find((step) => step.id === id)!.place!;
@@ -289,17 +311,85 @@ async function doStep(id: string, yaw?: number) {
   await wait(300);
   const prompt = await promptText();
   await key('KeyE');
+  // (a step that is done opens its page: `onPage` reads and closes it; without one it is just closed)
+  if (onPage) await onPage();
+  else await closePage();
   return prompt;
 }
 
-/** play the whole story on one difficulty, checking the live criteria on the way */
-async function playStory(difficulty: 'easy' | 'hard') {
+// ---- the story spine: what the reading view, the locks, the gates and the marks chapter are checked with (S53 to S58)
+
+/** how a page is closed: the bag's key, its own button, a tap on the dimmed surround, or the Bag button of a touch screen */
+type CloseHow = 'J' | 'Back' | 'surround' | 'Bag';
+const PLAIN_CLOSES: CloseHow[] = ['J', 'Back', 'surround'];
+/**
+ * The three plain ways in turn over the thirteen pages, the touch button on the last. (A first touch builds the touch
+ * buttons for good, and at 640 x 360 they lie over some lock buttons: the last page comes after both locks.)
+ */
+const closeFor = (index: number): CloseHow => (index === 12 ? 'Bag' : PLAIN_CLOSES[index % 3]);
+
+/** a recorder in the page: when the last press or tap came and when a page of the log first showed (the delay S53 measures) */
+const watchPages = () => page.evaluate(`(() => {
+  const watch = { inputAt: 0, openAt: 0 };
+  window.__watch = watch;
+  const input = () => { watch.inputAt = performance.now(); watch.openAt = 0; };
+  addEventListener('keydown', (event) => { if (event.code === 'KeyE') input(); }, true);
+  addEventListener('click', input, true);
+  new MutationObserver(() => {
+    const view = document.querySelector('#hunt .page');
+    if (view && view.dataset.view === 'page' && !watch.openAt) watch.openAt = performance.now();
+  }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['data-view'] });
+})()`);
+
+const storedSave = () => page.evaluate((k) => JSON.parse(localStorage.getItem(k) ?? 'null') as { seed: number; found: string[]; marks: string[]; step: number }, SAVE_KEY);
+
+/** add found things (and any other fields) to the stored save and load the game again in place, with its difficulty kept; never inside noCompile */
+async function giveParts(ids: string[], more: Record<string, unknown> = {}, query = 'tod=noon') {
+  trace(`giveParts ${ids.join(',')}`);
+  await page.evaluate(({ k, ids, more }) => {
+    const save = JSON.parse(localStorage.getItem(k)!);
+    save.found = [...new Set([...save.found, ...ids])];
+    Object.assign(save, more);
+    localStorage.setItem(k, JSON.stringify(save));
+  }, { k: SAVE_KEY, ids, more });
+  await boot(query);
+  await settled();
+}
+
+/** the captain's marks part of the open bag: the count it says and, for each mark, its picture and name; null when the part is not there */
+async function bagMarks() {
+  await openBag();
+  const part = await page.evaluate(() => {
+    const node = document.querySelector('#hunt .marks');
+    if (!node) return null;
+    return {
+      count: Number(/seen (\d+) of 5/.exec(node.querySelector('p')?.textContent ?? '')?.[1] ?? -1),
+      items: [...node.querySelectorAll<HTMLElement>('li')].map((li) => ({ name: li.dataset.mark ?? '', picture: !!li.querySelector('svg.pic'), text: li.textContent ?? '' })),
+    };
+  });
+  await closeBag();
+  return part;
+}
+
+/** what each difficulty's play of the story measured, for S57 */
+const spineLights: { difficulty: string; count: number; same: boolean }[] = [];
+
+/** play the whole story on one difficulty, checking the live criteria on the way. `spineOnly` leaves out the checks of the world that come first */
+async function playStory(difficulty: 'easy' | 'hard', spineOnly = false) {
   const story = await import('../src/game/story');
+  const { MOORINGS } = await import('../src/game/voyage');
   await page.evaluate((k) => localStorage.removeItem(k), SAVE_KEY);
   await boot('tod=noon');
+  await watchPages();
   await settled();
   const sceneLights = () => ev<string[]>('const ids = []; ctx.engine.scene.traverse((o) => { if (o.isLight) ids.push(o.uuid); }); return ids.sort();');
   let lights = await sceneLights();
+  /** the game is loaded again with these things found: its lights at ready are the ones to compare with from here on */
+  const give = async (ids: string[], more: Record<string, unknown> = {}) => {
+    await giveParts(ids, more);
+    lights = await sceneLights();
+    await watchPages();
+  };
   if (difficulty === 'hard') {
     await openBag();
     await page.click('#hunt [data-action="difficulty"]');
@@ -307,7 +397,163 @@ async function playStory(difficulty: 'easy' | 'hard') {
   }
   if ((await game()).difficulty !== difficulty) throw new Error(`could not set difficulty ${difficulty}`);
 
-  if (difficulty === 'easy') {
+  const seedOf = async () => (await storedSave()).seed;
+  const s53: string[] = [], s54: string[] = [], s55: string[] = [], s56: string[] = [];
+  const delays: number[] = [], closes: string[] = [], facts53: string[] = [], facts54: string[] = [], facts55: string[] = [], facts56: string[] = [];
+  const smallest = { width: Infinity, height: Infinity };
+  const buttonCounts: number[] = [];
+
+  /** S53: the page step `index` earned is in front of the player: it came in time, says what it should, shuts out E and G, lets a spoken line show, closes, and is in the log */
+  const readPage = async (index: number, how: CloseHow = closeFor(index)) => {
+    const step = story.STEPS[index];
+    const label = `step ${index} (${step.id})`;
+    trace(`readPage ${label} by ${how}`);
+    const seed = await seedOf();
+    const wanted = { title: step.title, text: story.entryText(index, difficulty, seed), signs: story.entrySigns(index, difficulty, seed) };
+    let shown = false;
+    for (let tries = 0; tries < 40 && !(shown = await readingShown()); tries++) await wait(50);
+    if (!shown) {
+      s53.push(`${label}: no reading view after the step`);
+      return;
+    }
+    const delay = await ev<number>('const w = window.__watch; return w.openAt && w.inputAt ? w.openAt - w.inputAt : -1');
+    delays.push(delay);
+    if (!(delay >= 0 && delay <= 500)) s53.push(`${label}: the view came ${delay.toFixed(0)} ms after the press (allowed 500)`);
+    const seen = await page.evaluate(() => {
+      const view = document.querySelector('#hunt .page[data-view="page"]')!;
+      const banner = document.querySelector<HTMLElement>('#hunt .banner');
+      return {
+        title: view.querySelector('.entry h3')?.textContent ?? '', text: view.querySelector('.entry p')?.textContent ?? '',
+        signs: view.querySelectorAll('.entry .signs > *').length, bag: !!view.querySelector('.cards'),
+        back: [...view.querySelectorAll('button')].map((button) => button.textContent), banner: banner?.classList.contains('on') ? banner.textContent ?? '' : '',
+      };
+    });
+    if (seen.title !== wanted.title) s53.push(`${label}: the title reads "${seen.title}", not "${wanted.title}"`);
+    if (seen.text !== wanted.text) s53.push(`${label}: the text reads "${seen.text.slice(0, 60)}...", not entryText's`);
+    if (seen.signs !== (wanted.signs?.length ?? 0)) s53.push(`${label}: ${seen.signs} signs shown, ${wanted.signs?.length ?? 0} expected`);
+    if (seen.bag || !seen.back.includes('Back to the island')) s53.push(`${label}: the view is not a page with a Back button (bag cards ${seen.bag}, buttons ${seen.back.join('/')})`);
+    if (/new page/i.test(seen.banner)) s53.push(`${label}: a banner announces the page ("${seen.banner}")`);
+    if (index === 1 && difficulty === 'easy') facts53.push(`the first stone's page shows the chest's ${seen.signs} signs`);
+    if (index === 1 && difficulty === 'hard') {
+      if (!seen.text.includes(story.chestCode(seed).riddle)) s53.push(`${label}: the riddle is not in the page`);
+      else facts53.push("the first stone's page gives the riddle");
+    }
+    if (index === 4) facts53.push("the map made in the bag opens the page in the bag's place, with no banner");
+    // E and G do nothing and no prompt shows while it is open
+    const before = { state: await game(), phase: await ev<string>('return game.state().pulse.phase'), said: await said() };
+    await key('KeyE');
+    await key('KeyG');
+    const now = { state: await game(), phase: await ev<string>('return game.state().pulse.phase'), said: await said(), prompt: await promptText() };
+    if (!now.state.reading || now.state.step !== before.state.step || now.state.found.length !== before.state.found.length || now.phase !== before.phase || now.said !== before.said || now.prompt) {
+      s53.push(`${label}: with the view open E and G did something (reading ${now.state.reading}, step ${before.state.step}>${now.state.step}, pulse ${before.phase}>${now.phase}, said "${now.said}", prompt "${now.prompt}")`);
+    }
+    // a spoken line is drawn above the view
+    await ev(`game.journal.tell('A spoken line, above the page.')`);
+    await wait(500);
+    const above = await page.evaluate(() => {
+      const say = document.querySelector<HTMLElement>('#hunt .say')!, book = document.querySelector<HTMLElement>('#hunt .book')!;
+      const result = { on: say.classList.contains('on') && getComputedStyle(say).opacity === '1', later: !!(book.compareDocumentPosition(say) & Node.DOCUMENT_POSITION_FOLLOWING) };
+      say.classList.remove('on');
+      return result;
+    });
+    if (!above.on || !above.later) s53.push(`${label}: a spoken line is not shown above the view (shown ${above.on}, later in the layer than the book ${above.later})`);
+    // closed to the island
+    if (how === 'J') await key('KeyJ');
+    else if (how === 'Back') await page.click('#hunt .page[data-view="page"] .row button');
+    else if (how === 'surround') await page.mouse.click(6, 6);
+    else {
+      // (a first touch makes the Bag button the way to close it)
+      await page.evaluate(() => {
+        const canvas = document.querySelector('canvas')!;
+        for (const type of ['pointerdown', 'pointerup']) canvas.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: 7, clientX: window.innerWidth * 0.8, clientY: window.innerHeight * 0.3, bubbles: true }));
+      });
+      await wait(300);
+      await page.evaluate(() => {
+        const bag = document.querySelector('#touch button[data-code="KeyJ"]')!;
+        for (const type of ['pointerdown', 'pointerup']) bag.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: 9, bubbles: true }));
+      });
+    }
+    await wait(350);
+    if (how === 'Bag') await ev('ctx.input.touch.active = false');
+    if ((await shownOnScreen('#hunt .book.on')) || (await game()).reading) s53.push(`${label}: the view did not close by ${how}`);
+    closes.push(how);
+    // it is in the bag's log, the newest first
+    await openBag();
+    const titles = await page.evaluate(() => [...document.querySelectorAll('#hunt .entry h3')].map((heading) => heading.textContent));
+    await closeBag();
+    if (titles[0] !== wanted.title) s53.push(`${label}: the bag's log starts with "${titles[0]}", not this page`);
+  };
+  const leaveOpen = async () => {};
+
+  /** S55: a press of the grab key at a step whose thing is missing says so, and the step waits */
+  const refuse = async (stepId: string, message: 'needRod' | 'needTorch' | 'needRaft', what: string) => {
+    let text = '';
+    await noCompile(`gate: ${what}`, async () => {
+      await doStep(stepId);
+      text = await said();
+    });
+    const next = (await game()).next;
+    if (text !== story.MESSAGES[message] || next !== stepId) s55.push(`${what}: said "${text}", the story waits for ${next}`);
+    else facts55.push(`${what}: "${text.slice(0, 40)}..." and the step waits`);
+  };
+
+  /** S54: the lock of a chest, at 640 x 360 with real taps: its buttons measured, a wrong code, then the right one, then the page */
+  const solveLock = async (stepId: string, lock: 'signs' | 'marks', index: number) => {
+    const seed = await seedOf();
+    const answer = story.lockAnswer(seed, lock);
+    const wrong = [...answer].reverse();
+    const chest = lock === 'signs' ? 'the sea chest' : "the captain's chest";
+    const expected = lock === 'signs' ? (difficulty === 'easy' ? 6 : 13) : 5;
+    await page.setViewportSize({ width: 640, height: 360 });
+    await wait(900);
+    await settled();
+    await noCompile(`lock: ${chest} opens its lock`, async () => void (await doStep(stepId, undefined, leaveOpen)));
+    const opened = await game();
+    trace(`${chest}: lock opened ${opened.locking}, said "${await said()}"`);
+    const boxes = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#hunt .lock .choices button[data-lock]')].map((button) => {
+      const box = button.getBoundingClientRect();
+      return { lock: Number(button.dataset.lock), left: box.left, top: box.top, right: box.right, bottom: box.bottom, width: box.width, height: box.height };
+    }));
+    const fields = await page.evaluate(() => document.querySelectorAll('#hunt input, #hunt textarea').length);
+    if (!opened.locking || opened.reading) s54.push(`${chest}: E did not open a lock (locking ${opened.locking})`);
+    if (boxes.length !== expected) s54.push(`${chest}: ${boxes.length} buttons, ${expected} expected`);
+    if (fields) s54.push(`${chest}: ${fields} text fields`);
+    buttonCounts.push(boxes.length);
+    for (const box of boxes) {
+      smallest.width = Math.min(smallest.width, box.width);
+      smallest.height = Math.min(smallest.height, box.height);
+      if (box.width < 44 || box.height < 44) s54.push(`${chest}: button ${box.lock} is ${box.width.toFixed(0)} x ${box.height.toFixed(0)} px`);
+      if (box.left < 0 || box.top < 0 || box.right > 640 || box.bottom > 360) s54.push(`${chest}: button ${box.lock} lies at ${box.left.toFixed(0)},${box.top.toFixed(0)} to ${box.right.toFixed(0)},${box.bottom.toFixed(0)}, outside 640 x 360`);
+    }
+    const tap = async (code: number[]) => {
+      for (const choice of code) {
+        try {
+          await page.click(`#hunt .lock .choices button[data-lock="${choice}"]`, { timeout: 8000 });
+        } catch (error) {
+          await page.screenshot({ path: `${out}/lock-stuck-${difficulty}-${stepId}.png` });
+          throw error;
+        }
+      }
+      await wait(400);
+    };
+    await tap(wrong);
+    const afterWrong = { said: await said(), state: await game() };
+    if (afterWrong.said !== story.MESSAGES.wrongCode || afterWrong.state.next !== stepId || afterWrong.state.locking || afterWrong.state.reading) {
+      s54.push(`${chest}: a wrong code said "${afterWrong.said}", the story waits for ${afterWrong.state.next}`);
+    }
+    await key('KeyE');
+    const again = { state: await game(), filled: await page.evaluate(() => document.querySelectorAll('#hunt .lock .slots span.full').length) };
+    if (!again.state.locking || again.filled) s54.push(`${chest}: after a wrong code E did not open an empty lock (locking ${again.state.locking}, ${again.filled} slots filled)`);
+    await noCompile(`lock: ${chest} takes the right code`, async () => tap(answer));
+    await readPage(index);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await wait(900);
+    await settled();
+    if ((await game()).step !== index + 1) s54.push(`${chest}: the right code left the story at step ${(await game()).step}`);
+    facts54.push(`${chest}: ${boxes.length} buttons${lock === 'signs' ? '' : ' (pictures)'}; a wrong code says "${afterWrong.said.slice(0, 30)}..." and the step waits; E opens the lock again empty; the right ${answer.length} open it and the page follows`);
+  };
+
+  if (!spineOnly && difficulty === 'easy') {
     await checkCompass();
     await checkSpots(await game());
     await checkStair();
@@ -315,7 +561,7 @@ async function playStory(difficulty: 'easy' | 'hard') {
   }
 
   // ---- step 1: the bottle
-  await doStep('bottle');
+  await doStep('bottle', undefined, () => readPage(0));
   let state = await game();
   if (state.step !== 1) throw new Error('the bottle was not picked up');
 
@@ -330,7 +576,7 @@ async function playStory(difficulty: 'easy' | 'hard') {
     await page.screenshot({ path: `${out}/bag-${difficulty}.png` });
     await closeBag();
     const problems: string[] = [];
-    if (pageText !== story.entryText(0, difficulty, 0)) problems.push(`the log page reads "${pageText.slice(0, 60)}..."`);
+    if (pageText !== story.entryText(0, difficulty, await seedOf())) problems.push(`the log page reads "${pageText.slice(0, 60)}..."`);
     if (difficulty === 'easy') {
       if (!hasClue) problems.push('no picture clue on the Easy page');
       if (degrees) problems.push('the Easy compass shows degrees');
@@ -374,10 +620,11 @@ async function playStory(difficulty: 'easy' | 'hard') {
     if (problems.length) for (const problem of problems) fail('S15', problem);
     else pass('S15', `hidden in photo mode and after __island.hud(false), back afterwards; no step fires with the bag open; new-hunt confirmation: "${warning}"`);
   }
-  await noCompile('read stone', async () => void (await doStep('stone1')));
+  await noCompile('read stone', async () => void (await doStep('stone1', undefined, leaveOpen)));
+  await readPage(1);
 
-  // ---- steps 3 and 4: the two halves of the map
-  await doStep('tornLeft');
+  // ---- steps 3 and 4: the two halves of the map. The tin needs a rod, and the rod is made from three parts found
+  await doStep('tornLeft', undefined, () => readPage(2));
   if (difficulty === 'easy') {
     // S6: a reload carries on from the save
     const before = await game();
@@ -385,13 +632,22 @@ async function playStory(difficulty: 'easy' | 'hard') {
     await settled();
     // (a new page load builds a new scene: its lights at ready are the ones to compare with from here on)
     lights = await sceneLights();
+    await watchPages();
     const after = await game();
     if (after.step === before.step && after.bag.join() === before.bag.join() && after.found.join() === before.found.join()) pass('S6', `reload keeps the save: step ${after.step}, bag ${after.bag.join(', ')}`);
     else fail('S6', `after a reload: step ${before.step} > ${after.step}, bag ${before.bag.join()} > ${after.bag.join()}`);
   }
-  await doStep('tin');
+  await refuse('tin', 'needRod', 'the tin without a rod');
+  await give(['stick', 'cord', 'hook']);
+  await combineInBag('stick', 'cord');
+  await combineInBag('pole', 'hook');
+  if (!(await game()).bag.includes('rod')) throw new Error('the rod was not made');
+  await noCompile('gate: the tin with the rod', async () => void (await doStep('tin', undefined, leaveOpen)));
+  await readPage(3);
+  if ((await game()).step !== 4) s55.push('the tin was not taken with the rod in the bag');
+  else facts55.push('with the rod the same press takes the tin');
   // ---- step 5: join them
-  await combineInBag('tornLeft', 'tornRight');
+  await combineInBag('tornLeft', 'tornRight', () => readPage(4));
   state = await game();
   if (state.step !== 5) throw new Error(`joining the map left the story at step ${state.step}`);
 
@@ -420,19 +676,32 @@ async function playStory(difficulty: 'easy' | 'hard') {
   const sight = (story.SIGHT_BEARING * Math.PI) / 180;
   await doStep('sight', sight + Math.PI);
   if ((await game()).step !== 5) throw new Error('the sighting worked facing away from the lighthouse');
-  await noCompile('sighting', async () => void (await doStep('sight', sight)));
+  await noCompile('sighting', async () => void (await doStep('sight', sight, leaveOpen)));
+  await readPage(5);
 
-  // ---- step 7 and 8: the sea chest, the lens
-  await noCompile('open chest', async () => void (await doStep('chest')));
-  await doStep('lens');
+  // ---- step 7 and 8: the sea chest, with its lock, and the lens
+  await solveLock('chest', 'signs', 6);
+  await doStep('lens', undefined, () => readPage(7));
   state = await game();
   if (state.step !== 8) throw new Error(`after the lens the story is at step ${state.step}`);
   await combineInBag('ring', 'lens');
   if (difficulty === 'hard') await combineInBag('keyA', 'keyB');
 
-  // ---- step 9: the keeper's book
-  await noCompile('read book', async () => void (await doStep('note')));
+  // ---- step 9: the keeper's book. Its ink shows only to a flame held to it: at noon and at night the book without the torch in the hand says so
+  await refuse('note', 'needTorch', 'the book at noon without a torch');
+  await give(['driftwood', 'rag']);
+  await combineInBag('driftwood', 'rag');
+  await ev('api.setTime(22)');
+  await wait(1500);
+  await refuse('note', 'needTorch', 'the book at night, the torch in the bag and not in the hand');
+  await holdThing('torch');
+  await noCompile('gate: the book with the torch held', async () => void (await doStep('note', undefined, leaveOpen)));
+  await readPage(8);
+  if ((await game()).step !== 9) s55.push('the book did not open with the torch in the hand');
+  else facts55.push('with the torch held the page comes');
   await page.screenshot({ path: `${out}/watch-room-${difficulty}.png` });
+  await ev('api.setTime(12)');
+  await wait(800);
 
   // ---- step 10: the dial. By day it only says to come back; a rest brings the night
   await doStep('lamp');
@@ -465,6 +734,7 @@ async function playStory(difficulty: 'easy' | 'hard') {
     await page.click(`#hunt [data-dial="${dial.answer}"]`);
     await wait(300);
   });
+  await readPage(9);
   state = await game();
   if (state.step !== 10 || !state.beamHeld) throw new Error(`after the dial: step ${state.step}, beam held ${state.beamHeld}`);
   // the beam swings to its bearing; then its own +x axis must point at the skerry
@@ -481,12 +751,94 @@ async function playStory(difficulty: 'easy' | 'hard') {
   if (!(beamError < 1)) fail('S4', `${difficulty}: the held beam is ${beamError.toFixed(2)} degrees off the skerry`);
   else pass('S4', `${difficulty}: the held beam points at the skerry (error ${beamError.toFixed(2)} degrees)`);
 
-  // ---- step 11: the captain's shelter
-  await noCompile('open locker', async () => void (await doStep('shelter')));
+  // ---- step 11: the captain's shelter. The locker is too heavy to swim home with: the raft has to be tied up near it
+  await refuse('shelter', 'needRaft', 'the locker with no raft');
+  await give(['logs', 'rope', 'plank', 'handle']);
+  await placeAt(600, 40, 0);
+  await combineInBag('logs', 'rope');
+  await combineInBag('plank', 'handle');
+  await combineInBag('hull', 'paddle');
+  {
+    const made = await voyageState();
+    if (!made.bag.includes('raft') || !made.raftAt) throw new Error('the raft was not made');
+  }
+  await refuse('shelter', 'needRaft', 'the locker with the raft at the beach');
+
+  // S56 (before the letter): the torch held at night beside the near marks records nothing, the paint stays dark, and the bag has no marks part
+  {
+    await ev('api.setTime(22)');
+    await holdThing('torch');
+    await wait(800);
+    let recorded = 0, lit = false;
+    for (const id of ['jettyMark', 'houseMark']) {
+      const at = (await voyageState()).markPlaces[id];
+      await placeAt(at.x, at.z, 0);
+      await wait(1200);
+      const now = await voyageState();
+      recorded += now.marks.length;
+      lit ||= now.marksLit;
+    }
+    const part = await bagMarks();
+    if (recorded !== 0 || lit || part) s56.push(`before the letter: ${recorded} marks recorded, paint lit ${lit}, the bag's marks part ${part ? 'shown' : 'absent'}`);
+    else facts56.push('before the letter the torch held at night beside both near marks recorded 0 marks, the paint stayed dark (marksLit false) and the bag had no marks part');
+  }
+
+  // the raft is called to the skerry's post, and the locker opens
+  {
+    const mooring = MOORINGS.find((entry) => entry.id === 'skerryMooring')!;
+    const post = (await voyageState()).moorings.skerryMooring;
+    const away = near(mooring.at, mooring.berth);
+    await placeAt(post.x + ((mooring.at[0] - mooring.berth[0]) / away) * 1.1, post.z + ((mooring.at[1] - mooring.berth[1]) / away) * 1.1, 0);
+    await wait(400);
+    await noCompile('gate: calling the raft to the skerry post', async () => key('KeyE'));
+    const berthed = (await voyageState()).raftAt;
+    if (!berthed || near(berthed, mooring.berth) > 4) s55.push(`the raft was not berthed at the skerry post (raftAt ${berthed})`);
+  }
+  await noCompile('gate: the locker with the raft at the post', async () => void (await doStep('shelter', undefined, leaveOpen)));
+  await readPage(10);
   state = await game();
+  if (state.step !== 11) s55.push(`the locker did not open with the raft at the skerry post (step ${state.step})`);
+  else facts55.push('with the raft berthed at the skerry post the locker opens');
   await page.screenshot({ path: `${out}/ending-${difficulty}.png` });
-  if (state.done && state.bag.includes('cutlass') && state.bag.includes('spyglass') && !state.beamHeld) pass('S5', `(d) ${difficulty}: story played to its ending in the running game (bag: ${state.bag.join(', ')})`);
+
+  // ---- step 12: the five marks. Four are given (a near one is left): the fifth is seen by torchlight at night with the real controls
+  {
+    const MARK_IDS = ['stackMark', 'isletMark', 'towerMark', 'jettyMark'];
+    await give([], { marks: MARK_IDS });
+    const four = await bagMarks();
+    await ev('api.setTime(22)');
+    await holdThing('torch');
+    await wait(800);
+    const house = (await voyageState()).markPlaces.houseMark;
+    await ev('window.__watch.inputAt = performance.now(); window.__watch.openAt = 0');
+    await placeAt(house.x, house.z, 0);
+    await readPage(11);
+    const after = await voyageState();
+    const five = await bagMarks();
+    const { MARKS } = await import('../src/game/voyage');
+    if (!four || four.count !== 4 || four.items.filter((item) => item.picture).length !== 4) s56.push(`with four marks the bag shows ${four ? `count ${four.count}, ${four.items.filter((item) => item.picture).length} pictures` : 'no marks part'}`);
+    if (after.marks.length !== 5 || after.next !== 'captainChest' || after.step !== 12) s56.push(`the fifth mark left ${after.marks.length} marks, step ${after.step}, waiting for ${after.next}`);
+    const shown = MARKS.map((mark) => five?.items.find((item) => item.name === mark.name)).map((item, i) => !!item && item.picture && item.text.includes(`"${MARKS[i].name}"`));
+    if (!five || five.count !== 5 || !shown.every(Boolean)) s56.push(`with five marks the bag shows ${five ? `count ${five.count}, pictures and names ${shown.join('/')}` : 'no marks part'}`);
+    else facts56.push(`${four?.count} of 5 marks, then the fifth by torchlight at night brings the page; the bag then says seen ${five.count} of 5 with each mark's picture and name (${MARKS.map((mark) => mark.name).join(', ')})`);
+  }
+
+  // ---- step 13: the captain's chest, with its lock
+  await solveLock('captainChest', 'marks', 12);
+  state = await game();
+  await page.screenshot({ path: `${out}/ending-chest-${difficulty}.png` });
+  if (state.done && state.bag.includes('cutlass') && state.bag.includes('spyglass') && state.bag.includes('sail') && !state.beamHeld) pass('S5', `(d) ${difficulty}: story played to its ending in the running game (bag: ${state.bag.join(', ')})`);
   else fail('S5', `(d) ${difficulty}: ended at step ${state.step}, done ${state.done}, bag ${state.bag.join(', ')}, beam held ${state.beamHeld}`);
+  {
+    // the chest can still be looked into: it is empty
+    const chest = await standBeside(state.places.captainChest);
+    await wait(300);
+    const prompt = await promptText();
+    await key('KeyE');
+    const text = await said();
+    if (prompt !== "Look in the captain's chest" || text !== story.MESSAGES.chestEmpty) s54.push(`after the story the chest reads "${prompt}" and says "${text}" (stood ${chest.push.toFixed(2)} m off)`);
+    else facts54.push(`afterwards "${prompt}" says "${text}"`);
+  }
 
   // holding the captain's presents must not compile anything either
   for (const id of ['cutlass', 'spyglass']) {
@@ -497,11 +849,26 @@ async function playStory(difficulty: 'easy' | 'hard') {
     });
   }
   const lightsAfter = await sceneLights();
+  spineLights.push({ difficulty, count: lights.length, same: lightsAfter.join() === lights.join() });
   if (lightsAfter.join() !== lights.join()) {
     pipelineProblems++;
     fail('S12', `(a) ${difficulty}: the scene's lights changed (${lights.length} at ready, ${lightsAfter.length} after)`);
   } else pipelineLog.push(`${difficulty}: ${lights.length} lights before and after`);
+
+  // ---- S53 to S56 for this difficulty
+  if (delays.length !== 13) s53.push(`${delays.length} pages were read, 13 expected`);
+  for (const how of ['J', 'Back', 'surround', 'Bag'] as CloseHow[]) if (!closes.includes(how)) s53.push(`no page was closed by ${how}`);
+  const tally = (['J', 'Back', 'surround', 'Bag'] as CloseHow[]).map((how) => `${how} ${closes.filter((entry) => entry === how).length}`).join(', ');
+  if (s53.length) for (const problem of s53) fail('S53', `${difficulty}: ${problem}`);
+  else pass('S53', `${difficulty}: all ${delays.length} pages (twelve steps and the map made in the bag) opened as the reading view, the largest delay ${Math.max(...delays).toFixed(0)} ms (limit 500); each held its title and text; E and G did nothing and no prompt showed while it was open; a spoken line showed above it; closed by ${tally}; each is in the bag's log; ${facts53.join('; ')}`);
+  if (s54.length) for (const problem of s54) fail('S54', `${difficulty}: ${problem}`);
+  else pass('S54', `${difficulty}: lock buttons ${buttonCounts.join(' and ')} (6 or 13 signs, then 5 pictures), no text field, the smallest button ${smallest.width.toFixed(0)} x ${smallest.height.toFixed(0)} px (at least 44 x 44), all inside 640 x 360; ${facts54.join('; ')}`);
+  if (s55.length) for (const problem of s55) fail('S55', `${difficulty}: ${problem}`);
+  else pass('S55', `${difficulty}: ${facts55.join('; ')}`);
+  if (s56.length) for (const problem of s56) fail('S56', `${difficulty}: ${problem}`);
+  else pass('S56', `${difficulty}: ${facts56.join('; ')}`);
 }
+
 
 // ---- S30: ordinary movement and camera, on the harness's own clock, against a recording made before the raft existed
 
@@ -579,21 +946,28 @@ const promptKey = () => page.evaluate(() => {
 const fov = () => ev<number>('return ctx.engine.camera.fov');
 const near = (m: number[], n: number[]) => Math.hypot(m[0] - n[0], m[1] - n[1]);
 
-/** a save with the story finished and the raft's and the torch's parts picked up, made by the rules themselves */
+/**
+ * A save with the story waiting at the captain's marks (step 11), written directly: the things the story gave and the
+ * player made are there (the rod, the map, the lens in its ring and used in the dial, the captain's presents), and the
+ * raft's and the torch's parts are found but not joined. No raft is in the water and nothing is held.
+ */
 async function voyageSave() {
   const { freshSave } = await import('../src/game/Save');
   const rules = await import('../src/game/rules');
-  const story = await import('../src/game/story');
-  let save = { ...freshSave(), seed: 1, finder: false };
-  for (let guard = 0; guard < 60 && !rules.storyDone(save); guard++) {
-    const step = rules.nextStep(save)!;
-    let outcome = step.kind === 'combine' ? rules.combine(save, 'tornLeft', 'tornRight') : rules.actStep(save, step.id, { night: 1, facing: story.SIGHT_BEARING, pick: story.DIAL.easy.answer });
-    if (!outcome.ok && outcome.message === 'needLens') outcome = rules.combine(save, 'ring', 'lens');
-    if (outcome.save === save) throw new Error(`the rules could not play step ${step.id}`);
-    save = outcome.save;
-  }
-  for (const id of ['logs', 'rope', 'plank', 'handle', 'driftwood', 'rag']) save = rules.collectItem(save, id).save;
-  return { ...save, equipped: null };
+  const save = {
+    ...freshSave(),
+    seed: 1,
+    finder: false,
+    step: 11,
+    found: ['stick', 'cord', 'hook', 'logs', 'rope', 'plank', 'handle', 'driftwood', 'rag'],
+    made: ['keyA', 'tornLeft', 'tornRight', 'pole', 'rod', 'map', 'keyB', 'ring', 'lens', 'signalLens', 'note', 'cutlass', 'spyglass'],
+    used: ['stick', 'cord', 'pole', 'hook', 'tornLeft', 'tornRight', 'ring', 'lens', 'signalLens'],
+    equipped: null,
+    raftAt: null,
+    marks: [],
+  };
+  if (rules.nextStep(save)?.id !== 'marks') throw new Error('the voyage save does not wait at the marks step');
+  return save;
 }
 
 async function loadSave(save: unknown, query = 'tod=noon') {
@@ -1108,6 +1482,93 @@ async function checkLights() {
   else pass('S41', `the same ${lights.length} light uuids from ready to the end; pipelines before>after: ${log.join('; ')}`);
 }
 
+/** what S57 found about the boards, from checkSpine */
+let spineBoards = '';
+
+/** S56 (a loaded step-11 save with five marks), S57 (the boards show the pictures) and S58 (the Find pulse leads to what the story needs), each from a prepared save */
+async function checkSpine() {
+  const { MARKS } = await import('../src/game/voyage');
+  const { freshSave } = await import('../src/game/Save');
+  const base = await voyageSave();
+  const mapOf = (h: { x: number; z: number }, p: { x: number; z: number }) => Math.hypot(h.x - p.x, h.z - p.z);
+
+  // ---- S56: a step-11 save with all five marks is settled on load, and waits at the captain's chest. S57: what the world was built with
+  {
+    await loadSave({ ...base, marks: MARKS.map((mark) => mark.id) });
+    const state = await voyageState();
+    const wrong = MARKS.filter((mark) => JSON.stringify(state.markCells[mark.id]) !== JSON.stringify(mark.picture)).map((mark) => mark.id);
+    if (state.step !== 12 || state.next !== 'captainChest' || state.marks.length !== 5) fail('S56', `a step-11 save with five marks, loaded, is at step ${state.step}, waiting for ${state.next} (${state.marks.length} marks)`);
+    else pass('S56', `a step-11 save holding all 5 marks, loaded in the game, waits at the captain's chest: step ${state.step}, next "${state.next}", ${state.marks.length} of 5 marks kept`);
+    spineBoards = wrong.length ? `FAIL ${wrong.join(', ')}` : `${MARKS.length - wrong.length} of ${MARKS.length} boards were built with their picture (${MARKS.map((mark) => `${mark.id} ${state.markCells[mark.id].join('/')}`).join('; ')})`;
+    if (wrong.length) fail('S57', `the picture built for ${wrong.join(', ')} differs from the mark's data`);
+  }
+
+  // ---- S58: the pulse with the tin waiting and no rod, standing nearer the tin than any rod part
+  {
+    await loadSave({ ...freshSave(), seed: 1, step: 3, made: ['keyA', 'tornLeft'], finder: false });
+    const state = await game();
+    if (state.next !== 'tin') throw new Error(`the S58 save waits for ${state.next}, not the tin`);
+    const tin = state.places.tin;
+    const parts = state.hidden.filter((item) => ['stick', 'cord', 'hook'].includes(item.id));
+    await placeAt(tin.x, tin.z, 0);
+    const here = { x: (await player()).pos[0], z: (await player()).pos[2] };
+    const nearest = [...parts].sort((m, n) => mapOf(m, here) - mapOf(n, here))[0];
+    const nearerTin = mapOf(tin, here) < mapOf(nearest, here);
+    await manual(true);
+    await stepGame(5);
+    await page.keyboard.press('KeyG');
+    const shownAfter = await stepUntil((seen) => seen.needle, 1);
+    const error = await leadError(nearest);
+    const toTin = await leadError(tin);
+    await manual(false);
+    if (parts.length !== 3 || !nearerTin || shownAfter < 0 || !(error.degrees <= 5 && error.metres <= 1)) {
+      fail('S58', `tin waiting, no rod: ${parts.length} rod parts hidden, the tin ${mapOf(tin, here).toFixed(0)} m away and the nearest part (${nearest?.id}) ${nearest ? mapOf(nearest, here).toFixed(0) : '?'} m; the arrow shown ${shownAfter >= 0}, ${error.degrees.toFixed(1)} degrees and ${error.metres.toFixed(1)} m off the part`);
+    } else {
+      pass('S58', `tin waiting, no rod, standing ${mapOf(tin, here).toFixed(0)} m from the tin (the nearest rod part, the ${nearest.id}, is ${mapOf(nearest, here).toFixed(0)} m away): G shows the arrow ${shownAfter.toFixed(2)} s later, ${error.degrees.toFixed(1)} degrees (limit 5) and ${error.metres.toFixed(1)} m (limit 1) off the ${nearest.id} ("${error.text}"); the same arrow is ${toTin.degrees.toFixed(0)} degrees from the tin`);
+    }
+  }
+
+  // ---- S58: the pulse with the marks waiting leads to the nearest unseen mark: from the beach with two seen, and to the tower's mark (by the lighthouse) when it is the only one left
+  {
+    const lines: string[] = [];
+    const problems: string[] = [];
+    const cases: { seen: string[]; at: [number, number]; name: string }[] = [
+      { seen: ['towerMark', 'jettyMark'], at: [596, 34], name: 'on the spawn beach with the lamp and jetty marks seen' },
+      { seen: ['stackMark', 'isletMark', 'jettyMark', 'houseMark'], at: [-320, -290], name: 'by the lighthouse with only the lamp mark left' },
+    ];
+    for (const test of cases) {
+      await loadSave({ ...base, marks: test.seen });
+      const state = await voyageState();
+      const unseen = MARKS.filter((mark) => !test.seen.includes(mark.id)).map((mark) => ({ id: mark.id, ...state.markPlaces[mark.id] }));
+      await placeAt(test.at[0], test.at[1], 0);
+      const p = await player();
+      const here = { x: p.pos[0], z: p.pos[2] };
+      const nearest = [...unseen].sort((m, n) => mapOf(m, here) - mapOf(n, here))[0];
+      await manual(true);
+      await stepGame(5);
+      await page.keyboard.press('KeyG');
+      const shownAfter = await stepUntil((seen) => seen.needle, 1);
+      const error = await leadError(nearest);
+      await manual(false);
+      if (shownAfter < 0 || !(error.degrees <= 5 && error.metres <= 1)) problems.push(`${test.name}: the arrow shown ${shownAfter >= 0}, ${error.degrees.toFixed(1)} degrees and ${error.metres.toFixed(1)} m off ${nearest.id}`);
+      lines.push(`${test.name}: nearest unseen mark ${nearest.id}, ${mapOf(nearest, here).toFixed(0)} m away, the arrow ${error.degrees.toFixed(1)} degrees (limit 5) and ${error.metres.toFixed(1)} m (limit 1) off it ("${error.text}")`);
+    }
+    if (problems.length) fail('S58', `marks waiting: ${problems.join('; ')}`);
+    else pass('S58', `marks waiting, real G press: ${lines.join('; ')}`);
+  }
+}
+
+/** S57: what the walk saw of the boards, the lights and the pipelines */
+function reportSpine() {
+  const actions = compileLog.filter((entry) => /^(page|lock|gate)|^read stone|^sighting|^fit lens/.test(entry.name));
+  const compiled = actions.reduce((sum, entry) => sum + (entry.after - entry.before), 0);
+  const changed = spineLights.filter((entry) => !entry.same);
+  if (!spineBoards || spineBoards.startsWith('FAIL')) return fail('S57', `the boards were not checked or differ: ${spineBoards || 'not run'}`);
+  if (!spineLights.length) return fail('S57', 'the lights were not measured: no story was played');
+  if (changed.length || compiled !== 0) return fail('S57', `light uuids changed in ${changed.map((entry) => entry.difficulty).join(', ') || 'none'}; ${compiled} pipelines compiled by ${actions.length} page, lock and gate actions`);
+  pass('S57', `${spineBoards}; the same ${spineLights.map((entry) => `${entry.count} light uuids (${entry.difficulty})`).join(' and ')} from ready to the end of each story; ${actions.length} page, lock and gate actions in the two stories: 0 compiled (pipelines before>after unchanged in each)`);
+}
+
 // ---- S43: the torch's light, measured (the wide light: the ground, the sea, the buildings, the player, and the plants and rocks)
 async function checkTorch(quiet: Quiet, record: Record<string, unknown>) {
   const sharp = (await import('sharp')).default;
@@ -1381,7 +1842,7 @@ async function raftAndTools() {
   record.voyage1 = first;
   await page.screenshot({ path: `${out}/raft-at-the-islet.png` });
 
-  // ---- S27 (first half): the chest is shut until the five marks are seen
+  // ---- S27 (first half): until the five marks are seen the story is not at the chest: no prompt there, nothing to open
   state = await voyageState();
   const chestStand = await standBeside(state.captainChest);
   await wait(300);
@@ -1390,6 +1851,7 @@ async function raftAndTools() {
   await wait(300);
   const shutMessage = await said();
   const shutBag = (await voyageState()).bag.includes('sail');
+  const shutLock = (await voyageState()).locking;
 
   // ---- S27: speed without the sail, fixed-step
   await manual(true);
@@ -1698,6 +2160,10 @@ async function raftAndTools() {
       if (!seen) problems.push(`${mark.id} was not recorded by torchlight at night (player ${p.state} at ${p.pos})`);
       lines.push(`${mark.id}: by day with the torch ${byDay ? 'recorded' : 'nothing'}, at night without it ${noTorch ? 'recorded' : 'nothing'}, at night with it ${seen ? 'recorded' : 'nothing'}`);
     }
+    // the fifth mark brought the marks page: read the title, then close it
+    const fifthPage = await page.evaluate(() => document.querySelector('#hunt .page[data-view="page"] .entry h3')?.textContent ?? '');
+    if (fifthPage !== 'All five marks') problems.push(`the fifth mark's page reads "${fifthPage}"`);
+    await closePage();
     // a picture of the jetty mark by torchlight, once the banner has gone
     await wait(5500);
     await placeAt(state.markPlaces.jettyMark.x, state.markPlaces.jettyMark.z - 2.2, Math.PI);
@@ -1730,14 +2196,19 @@ async function raftAndTools() {
 
   // ---- S27 (second half): the chest opens, the sail is faster
   {
+    const { lockAnswer } = await import('../src/game/story');
     await standBeside((await voyageState()).captainChest);
     await wait(300);
     let message = '';
+    // (all five marks are seen: the chest is the story's step now, and opens to a lock tapped in the letter's order)
     await quiet('the chest, opened', async () => {
       await key('KeyE');
       await wait(300);
-      message = await page.evaluate(() => document.querySelector<HTMLElement>('#hunt .banner')?.textContent ?? '');
+      for (const mark of lockAnswer(1, 'marks')) await page.click(`#hunt .lock .choices button[data-lock="${mark}"]`);
+      await wait(300);
+      message = await page.evaluate(() => document.querySelector('#hunt .page[data-view="page"] .entry h3')?.textContent ?? '');
     });
+    await closePage();
     const bag = (await voyageState()).bag;
     await manual(true);
     await ev('window.__voyage.put(960, 150, 0)');
@@ -1750,9 +2221,9 @@ async function raftAndTools() {
     await manual(false);
     record.speeds = { plainSpeed, sailSpeed };
     const within = (speed: number, want: number) => Math.abs(speed - want) <= want * 0.1;
-    const shut = chestPrompt === "E|Open the captain's chest" && shutMessage.includes('five marks') && !shutBag;
-    if (shut && bag.includes('sail') && within(plainSpeed, RAFT_SPEED.plain) && within(sailSpeed, RAFT_SPEED.sail)) pass('S27', `before the marks the chest (stood ${chestStand.push.toFixed(2)} m off its place) says "${shutMessage}" and gives nothing; after all five it opens ("${message}") and the sail is in the bag; fixed-step speeds: without the sail ${plain.moved.toFixed(1)} m in 5 s = ${plainSpeed.toFixed(2)} m/s (allowed 5.4 to 6.6), with it ${fast.moved.toFixed(1)} m in 5 s = ${sailSpeed.toFixed(2)} m/s (allowed 8.1 to 9.9)`);
-    else fail('S27', `shut before: ${shut} (prompt "${chestPrompt}", "${shutMessage}"); sail in the bag after: ${bag.includes('sail')}; speeds ${plainSpeed.toFixed(2)} and ${sailSpeed.toFixed(2)} m/s`);
+    const shut = chestPrompt === '' && shutMessage === '' && !shutLock && !shutBag;
+    if (shut && message === "The captain's last gift" && bag.includes('sail') && within(plainSpeed, RAFT_SPEED.plain) && within(sailSpeed, RAFT_SPEED.sail)) pass('S27', `before the marks the chest (stood ${chestStand.push.toFixed(2)} m off its place) offers no prompt and says nothing, and gives nothing; after all five the grab key opens its lock, the five pictures tapped in the letter's order open it ("${message}") and the sail is in the bag; fixed-step speeds: without the sail ${plain.moved.toFixed(1)} m in 5 s = ${plainSpeed.toFixed(2)} m/s (allowed 5.4 to 6.6), with it ${fast.moved.toFixed(1)} m in 5 s = ${sailSpeed.toFixed(2)} m/s (allowed 8.1 to 9.9)`);
+    else fail('S27', `shut before: ${shut} (prompt "${chestPrompt}", "${shutMessage}", lock ${shutLock}); page "${message}"; sail in the bag after: ${bag.includes('sail')}; speeds ${plainSpeed.toFixed(2)} and ${sailSpeed.toFixed(2)} m/s`);
   }
 
   // ---- S22, second voyage: the village to the skerry, and on foot to the captain's locker
@@ -1803,8 +2274,8 @@ async function raftAndTools() {
     if (aboard && !after.sailing && !after.raft && !after.raftAt && after.marks.length === 0 && !after.bag.includes('raft') && p.state !== 'swim' && ground > -1) pass('S23', `(e) a new hunt while sailing: the player is ${p.state} at (${p.pos[0].toFixed(0)}, ${p.pos[2].toFixed(0)}) where the bed is ${ground.toFixed(2)} m, no raft, no marks`);
     else fail('S23', `(e) aboard ${aboard}; after: sailing ${after.sailing}, raft ${JSON.stringify(after.raft)}, marks ${after.marks.length}, player ${p.state}, bed ${ground.toFixed(2)}`);
     const withNeither = await marksPart();
-    // a raft that was made and never put in the water is found at the nearest mooring after a reload (this save also has the torch and no spyglass)
-    await reload({ seed: 3, found: [], equipped: null, finder: false, made: ['raft', 'torch'], used: [], step: 0, difficulty: 'easy' });
+    // a raft that was made and never put in the water is found at the nearest mooring after a reload (this save, with the story at the captain's marks, also has the torch and no spyglass)
+    await reload({ seed: 3, found: [], equipped: null, finder: false, made: ['raft', 'torch'], used: [], step: 11, difficulty: 'easy' });
     const loaded = await voyageState();
     const withTorch = { part: await marksPart(), bag: loaded.bag.includes('torch') && !loaded.bag.includes('spyglass'), marks: loaded.marks.length };
     const shows = (entry: { part: { hints: number; count: number } | null; marks: number }) => !!entry.part && entry.part.hints === 5 && entry.part.count === entry.marks;
@@ -1845,6 +2316,14 @@ try {
     await checkPulse('hard');
     await checkPulse('easy');
     await checkLights();
+  } else if (a.get('only', '') === 'spine') {
+    await boot('tod=noon');
+    // (--difficulty easy or hard plays one of the two)
+    for (const difficulty of a.has('difficulty') ? [a.get('difficulty', 'easy') as 'easy' | 'hard'] : (['easy', 'hard'] as const)) await playStory(difficulty, true);
+    await checkSpine();
+    reportSpine();
+    const errors = pageErrors();
+    if (errors.length) fail('walk', `page errors in the spine section: ${errors.join(' | ')}`);
   } else if (a.get('only', '') === 'torch') {
     await boot('tod=noon');
     const save = await voyageSave();
@@ -1869,6 +2348,8 @@ try {
     await checkPulse('hard');
     await checkPulse('easy');
     await checkLights();
+    await checkSpine();
+    reportSpine();
     if (!pipelineProblems) pass('S12', `same lights before and after; no scenery step compiled a pipeline (before>after: ${pipelineLog.join('; ')})`);
     // S15, second half: a load with the HUD off never shows the compass
     await boot('tod=noon&hud=0');
@@ -1881,6 +2362,7 @@ try {
   }
 } catch (e) {
   fail('walk', `stopped: ${(e as Error).message.split('\n')[0]}`);
+  if (process.env.WALK_TRACE) console.log((e as Error).message);
   for (const line of L.console.slice(-10)) console.log(line);
 } finally {
   await L.browser.close();

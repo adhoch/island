@@ -143,8 +143,8 @@ public/assets/            game assets (KTX2 textures, meshopt GLBs, Ogg audio)
 * The spyglass (R, or the Look button) narrows the follow camera to 12 degrees from the player's eye and hides the
   player (render layer 31, so nothing is rebuilt). It closes when the spyglass leaves the hand, the bag opens, or the
   camera leaves follow mode.
-* The torch glow is one additive disc on the ground, shown at night when the torch is held on foot. It is not a
-  light: the light set never changes at runtime.
+* (Superseded by "Night tools" below: the torch is now a light that exists from the start.) The torch glow was one
+  additive disc on the ground, shown at night when the torch was held on foot.
 * The captain's marks: three far ones recorded only when aimed at through the spyglass with nothing in the way (the
   terrain and the colliders are tested, not the trees), two near ones painted in a colour that shows only at night
   and recorded only with the torch held beside them. The sea-stack mark cannot be seen from the island through the

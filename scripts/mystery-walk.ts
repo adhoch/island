@@ -930,9 +930,15 @@ async function checkPulse(difficulty: 'easy' | 'hard') {
     if (!(gone >= 0 && gone <= 0.2) || after.ready !== '1') p36.push(`after the last pick-up the arrow hid in ${gone} s and data-ready is ${after.ready}`);
     s36.push(`(the last thing, the ${last}, picked up while the arrow shows) the arrow hides ${gone.toFixed(2)} s after the grab and data-ready is 1 at once`);
 
-    // ---- S39: nothing left, and a step with no place: G says so and starts nothing
+  }
+
+  // ---- S39: nothing left, and a step with no place: G says so and starts nothing. Each state is a prepared save
+  if (difficulty === 'easy') {
     const p39: string[] = [], s39: string[] = [];
-    await stepGame(8 * FPS);
+    await manual(false);
+    await loadSave({ ...waiting, step: story.STEPS.length, found: everything });
+    await manual(true);
+    await stepGame(5);
     await tap('KeyG', 3);
     const nothing = { said: await said(), seen: await pulseSeen() };
     if (nothing.said !== story.MESSAGES.findNothing || nothing.seen.needle || nothing.seen.ready !== '1') p39.push(`story finished and nothing hidden: said "${nothing.said}", arrow ${nothing.seen.needle}, data-ready ${nothing.seen.ready}`);
@@ -946,12 +952,10 @@ async function checkPulse(difficulty: 'easy' | 'hard') {
     const inBag = { said: await said(), seen: await pulseSeen(), next: (await game()).next };
     if (inBag.next !== 'map' || inBag.said !== story.MESSAGES.findInBag || inBag.seen.needle || inBag.seen.ready !== '1') p39.push(`waiting on ${inBag.next} with nothing hidden: said "${inBag.said}", arrow ${inBag.seen.needle}, data-ready ${inBag.seen.ready}`);
     s39.push(`story waiting on the ${inBag.next} step (no place) and nothing hidden: G says "${inBag.said}", no arrow, data-ready ${inBag.seen.ready}`);
-    await manual(false);
-    if (difficulty === 'easy') {
-      if (p39.length) fail('S39', p39.join('; '));
-      else pass('S39', `(each state loaded from a prepared save) ${s39.join('; ')}`);
-    }
+    if (p39.length) fail('S39', p39.join('; '));
+    else pass('S39', `(each state loaded from a prepared save) ${s39.join('; ')}`);
   }
+  await manual(false);
   if (p36.length) fail('S36', `${difficulty}: ${p36.join('; ')}`);
   else pass('S36', `${difficulty}, real G presses, fixed 1/${FPS} s steps: ${s36.join('; ')}`);
   if (p37.length) fail('S37', `${difficulty}: ${p37.join('; ')}`);
@@ -1010,7 +1014,7 @@ async function checkPulse(difficulty: 'easy' | 'hard') {
     else pass('S38', `no arrow and no .pulse marker with the bag open (and G there starts nothing), in ${hiddenIn.join(', with ')}, or on a hud=0 load (G starts nothing in any of them); a showing interrupted by the bag 1 s in and for 1 s is hidden meanwhile, shows again, and ends ${hid.toFixed(2)} s after the press (4 s, within 0.3)`);
   }
 
-  // ---- S40: the bag's words, and an old save with the helper switched off
+  // ---- S40: the bag's words, and an old save with finder false (the helper, as it was, switched off)
   {
     const problems: string[] = [];
     await loadSave({ ...waiting, finder: false });

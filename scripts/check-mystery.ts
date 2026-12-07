@@ -469,14 +469,14 @@ criterion('S29', (problems) => {
   });
 }
 
-// ---- S40: the save keeps its shape; the helper switch's flag still loads
+// ---- S40: the save keeps its shape; the beeps switch's flag (once the helper's) still loads
 criterion('S40', (problems) => {
   const keys = Object.keys(freshSave()).sort().join();
   const at4eece43 = ['seed', 'found', 'equipped', 'finder', 'made', 'used', 'step', 'difficulty', 'raftAt', 'marks'].sort().join();
   if (keys !== at4eece43) problems.push(`a fresh save's keys are ${keys}`);
   const off = parseSave(JSON.parse(JSON.stringify({ ...freshSave(), finder: false })));
-  if (off?.finder !== false) problems.push('a save with the helper switched off did not load with it off');
-  if (off && pressPulse(PULSE_READY, pulseWanted(off).items.length > 0).phase !== 'showing') problems.push('a save with the helper switched off has no pulse');
+  if (off?.finder !== false) problems.push('a save with finder false did not load with it false');
+  if (off && pressPulse(PULSE_READY, pulseWanted(off).items.length > 0).phase !== 'showing') problems.push('a save with finder false has no pulse');
   return `a fresh save has exactly the ten keys of 4eece43 (${keys}); a save with finder false loads with it false and the pulse still starts (the two earlier shapes: S32)`;
 });
 

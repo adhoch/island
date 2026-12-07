@@ -177,6 +177,8 @@ export class Journal {
   /** the Find control's marker: its key, and how far it has recharged */
   private pulse = document.createElement('div');
   private pulseShown = '';
+  /** the touch screen's Find button, once it exists */
+  private findButton: HTMLElement | null = null;
   private book = document.createElement('div');
   private page = document.createElement('div');
   private bannerT = 0;
@@ -244,16 +246,14 @@ export class Journal {
    * touch screen the Find button shows it. The marker is put away while the bag is open.
    */
   setPulse(ready: boolean, charge: number, touch: boolean) {
-    const shown = `${ready ? 1 : 0} ${charge.toFixed(2)} ${touch || this.open ? 0 : 1}`;
+    // (the touch buttons are made at the first touch, so the Find button is looked for, on a touch screen, until it is there)
+    if (touch && !this.findButton) this.findButton = document.querySelector<HTMLElement>('#touch button[data-code="KeyG"]');
+    const shown = `${ready ? 1 : 0} ${charge.toFixed(2)} ${touch || this.open ? 0 : 1} ${this.findButton ? 1 : 0}`;
     if (shown === this.pulseShown) return;
     this.pulseShown = shown;
     this.pulse.style.display = touch || this.open ? 'none' : 'block';
-    // (the touch buttons are made at the first touch, so the Find button is looked for until it is there)
-    for (const control of [this.pulse, document.querySelector<HTMLElement>('#touch button[data-code="KeyG"]')]) {
-      if (!control) {
-        this.pulseShown = '';
-        continue;
-      }
+    for (const control of [this.pulse, this.findButton]) {
+      if (!control) continue;
       control.dataset.ready = ready ? '1' : '0';
       control.dataset.charge = charge.toFixed(2);
       control.style.setProperty('--charge', charge.toFixed(2));

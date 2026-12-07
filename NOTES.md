@@ -111,7 +111,7 @@ public/assets/            game assets (KTX2 textures, meshopt GLBs, Ogg audio)
 ## The hunt and the keeper's mystery (`src/game/`)
 
 * Data and rules are pure and run without a browser: `items.ts` (things, hide spots, recipes), `story.ts` (bearings,
-  places, the eleven steps and their text, the cipher), `rules.ts` (collect, combine, act on a step; each returns a
+  places, the thirteen steps and their text, the cipher, the two locks' codes), `rules.ts` (collect, combine, act on a step; each returns a
   new save and a message), `Save.ts`. `scripts/check-mystery.ts` plays them.
 * `Game.ts` is the only part that touches the scene: it hides the things, builds every story prop and landmark once
   in its constructor (`Landmarks.ts`; nothing is added later, so nothing compiles mid-game), and parks what is not in
@@ -120,7 +120,8 @@ public/assets/            game assets (KTX2 textures, meshopt GLBs, Ogg audio)
   map (jungle trail, a tin floating at the foot of the falls) joined in the bag; a sighting on the lighthouse from
   the stone above the falls; a sea chest in the village; a lens on the north cliffs; the keeper's book and the lamp
   dial in the lighthouse watch room; at night, with ring and lens joined, the dial stops the beam on the skerry off
-  the village jetty, where the captain's locker ends it. Nothing can be failed, and nothing is timed.
+  the village jetty, where the captain's locker holds his letter; then his five marks and his chest on the palm islet
+  (see "Story spine" below). Nothing can be failed, and nothing is timed.
 * Easy (default) gives one sentence and a picture per page, a helper arrow to the next step, and a one-sign dial.
   Hard gives prose with bearings and paces, no help toward the story, and a three-word note in cipher that needs both
   key halves joined. The setting is in the bag and can change at any time.
@@ -129,7 +130,7 @@ public/assets/            game assets (KTX2 textures, meshopt GLBs, Ogg audio)
 
 ### The raft, the spyglass and the torch
 
-* Data in `voyage.ts` (moorings, marks, the chest, speeds), rules in `rules.ts` (`bringRaft`, `seeMark`, `openChest`).
+* Data in `voyage.ts` (moorings, marks, the chest, speeds), rules in `rules.ts` (`bringRaft`, `seeMark`; the chest is the story's last step).
   The raft is made in the bag: logs + rope make a hull, plank + handle a paddle, hull + paddle the raft.
 * Riding is not a moving platform. While `Player.ride` is set the player copies the raft's pose each frame and skips
   its own movement; `Game.sail` moves the raft (`Raft.steer`). With `ride` null the player code runs as before
@@ -148,8 +149,8 @@ public/assets/            game assets (KTX2 textures, meshopt GLBs, Ogg audio)
 * The captain's marks: three far ones recorded only when aimed at through the spyglass with nothing in the way (the
   terrain and the colliders are tested, not the trees), two near ones painted in a colour that shows only at night
   and recorded only with the torch held beside them. The sea-stack mark cannot be seen from the island through the
-  forest: it is looked at from the raft. All five open the chest on the palm islet, which gives the sail (9 m/s
-  against 6).
+  forest: it is looked at from the raft. The chest on the palm islet gives the sail (9 m/s against 6); what opens it
+  is in "Story spine" below.
 * Known limit: trees do not hide a far mark from the rule, so a mark can be recorded through foliage. The boards are
   large and turned to face the place they are meant to be seen from.
 * Two benches (village fire, keeper's house) let the player rest until nightfall or sunrise: the only way the player
@@ -644,3 +645,35 @@ mode at flyover poses or set cameras, hidden objects, `--dsf`, `--bias`); interl
   `__name is not defined` (the runner wraps named functions); keep such callbacks to plain statements.
 * `src/main.ts` has CRLF line endings; the other sources have LF.
 * The village huts' fronts have real lamps: to see what the torch adds to a wall, face a hut's back wall.
+
+## Story spine (the keeper's log leads, and needs what the player builds)
+
+* **Thirteen steps.** The first eleven keep their ids and order; `marks` (see all five of the captain's marks) and
+  `captainChest` (his chest on the palm islet, which gives the sail) are appended. The save's shape did not change and
+  nothing restarts: an old save keeps its step, and `settle` (rules.ts) walks a save past `marks` when it already
+  holds five and past `captainChest` when the sail was already given. `Game` settles a save as it loads.
+* **Three gates.** A step may carry `needs`: the rod in the bag to hook the tin, the torch in the hand (day or night)
+  to read the keeper's last entry, the raft berthed within 30 m of the skerry (`BERTH_NEAR`, from the save's `raftAt`)
+  to open the locker. A refusal returns the same save and a line that names the thing. Calling the raft to the
+  skerry's post counts the same as sailing it there: the save does not tell them apart.
+* **Two locks.** A step may carry `lock`. E opens the lock in the book; the last slot filled tries the code; a wrong
+  code costs nothing. The sea chest takes three signs that spell one of twelve short words (`CODE_WORDS`), chosen by
+  the save's seed: Easy's first-stone page shows the three signs to copy, Hard's gives a riddle and the stone's half
+  of the cipher key. The captain's chest takes his five marks' pictures in the seed's order (`markOrder`): his letter
+  gives the order, in words on Easy and in cipher on Hard. A new hunt (new seed) changes both codes; two seeds may
+  share a code.
+* **Each mark has its own 5 x 5 picture** (`voyage.ts`), built in the world as small boxes of the existing red or
+  night paint (`Landmarks.picture`), drawn in the bag once seen, and on the lock's buttons. The marks are a chapter:
+  until step 11 waits, `seeMark` records nothing, the night paint stays dark and the bag has no marks part.
+* **Every new page opens in front of the player** (`Journal.openPage`) and stays until closed (J, its button, the
+  surround, the Bag button). It replaces the "new page" banner. While it or a lock is open the game takes no E or G.
+* **The Find pulse follows the story.** If the waiting step needs a thing the player does not have, it leads only to
+  that thing's unfound parts; while `marks` waits, to the nearest unseen mark; otherwise as before.
+* After the story, the last step's place stays live so the chest can be looked into ("The chest is empty now.").
+
+### Gotchas
+* `story.ts` now imports `voyage.ts` (marks, chest) and `Save.ts` (`rng`); `voyage.ts` must not import `story.ts`.
+* A page that lists places in an order must name each place once: the check finds a place by its name in the text.
+* A first touch builds the touch buttons for the rest of the page load. At 640 x 360 the Look and Bag buttons then lie
+  over some of Hard's thirteen lock buttons. Not fixed (the touch buttons are not hidden while the book is open).
+* The walk's `giveParts` rewrites the stored save and reloads; never call it inside `noCompile`.

@@ -231,9 +231,10 @@ time), `--dev`. About 230 ms a frame on the RTX 4060.
 ```
 pnpm check:mystery                                             # the story's data and rules, no browser (seconds)
 pnpm build
-pnpm walk:mystery --out <folder>                               # the story, the motion check and the raft, in the running game (about 7 minutes)
+pnpm walk:mystery --out <folder>                               # the story, the motion check and the raft, in the running game (about 17 minutes)
 pnpm walk:mystery --out <folder> --only motion                 # only the walk / sprint / jump / swim comparison
 pnpm walk:mystery --out <folder> --only raft                   # only the raft, the spyglass, the torch and the marks (about 3 minutes)
+pnpm walk:mystery --out <folder> --only spine                  # only the gates, locks, pages, marks and pulse of the story spine [--difficulty easy|hard]
 pnpm walk:mystery --out <folder> --smoke                       # only: does it boot with a story state
 ```
 
@@ -254,10 +255,15 @@ For the raft and the tools it also returns `sailing` (the player is riding), `ra
 when it is not in the water), `raftAt` (the saved berth), `marks` (the captain's marks recorded), `scoped` (the
 spyglass is up), `glow` (the torch glow is lit), and the positions `moorings`, `markPlaces` and `captainChest`.
 
+For the story spine: `reading` (a new page of the log is open), `locking` (a chest's lock is open), `markCells` (the
+picture each mark was built with, five rows of five cells) and `marksLit` (the near marks' paint is lit). The book's
+page carries `data-view` (`bag`, `page`, `lock`, `dial`); a lock's buttons carry `data-lock`. `WALK_TRACE=1` makes the
+walk print its progress.
+
 The walk's motion check plays a scripted walk, sprint, jump and swim in fixed steps (`__island.manual(true)`,
 `__island.act('run', seconds, yaw)`) and compares where the player and the camera end with a recording
 (`.claude/workplans/evidence/raft-and-working-tools/baseline-motion.json`, made with `--record-motion <file>`). Record it again only when player movement is meant
-to change. The raft section checks that each far mark's red cross really is in the middle of the spyglass picture
+to change. The raft section checks that each far mark's red picture really is in the middle of the spyglass picture
 (`scope-on-<mark>.png`), not only that the game recorded it.
 
 ### Development captures

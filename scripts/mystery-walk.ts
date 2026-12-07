@@ -555,7 +555,7 @@ async function checkMotion() {
     console.log(`recorded ${samples.length} motion legs to ${target}`);
     return;
   }
-  const baselinePath = '.claude/workplans/evidence/raft-and-working-tools/baseline-motion.json';
+  const baselinePath = '.claude/workplans/evidence/night-tools/baseline-motion.json';
   if (!existsSync(baselinePath)) return fail('S30', `no baseline at ${baselinePath}`);
   const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as MotionSample[];
   const lines: string[] = [];

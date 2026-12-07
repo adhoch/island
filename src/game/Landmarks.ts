@@ -123,14 +123,29 @@ export class Landmarks {
     this.points.set(id, V(x, y, z));
   }
 
-  /** a white board with a red cross, on a post: seen from far off it is a speck, through the spyglass it is plain */
-  private board(id: string, x: number, y: number, z: number, turn: number, post: number, size = 1.5, backed = false) {
+  /** a white board with the mark's picture in red, on a post: seen from far off it is a speck, through the spyglass it is plain */
+  private board(id: string, picture: string[], x: number, y: number, z: number, turn: number, post: number, size = 1.5, backed = false) {
     this.boards.set(id, { x: Math.sin(turn), z: Math.cos(turn), backed });
     if (post > 0) this.kit.add(this.wood, cylinder(0.06 * size, 0.08 * size, post, V(x, y - post / 2, z), [0, 0, 0], 6, 1, 0.8));
     this.kit.add(this.paper, box(size, size, 0.06, V(x, y, z), [0, turn, 0]));
-    for (const lean of [-Math.PI / 4, Math.PI / 4]) this.kit.add(this.red, box(size * 1.13, size * 0.2, 0.1, V(x, y, z), [0, turn, lean]));
+    // (to the right as the board is looked at from in front, and up)
+    const cell = (size * 0.92) / 5, rightX = Math.cos(turn), rightZ = -Math.sin(turn);
+    this.picture(id, picture, this.red, (right, up) => box(cell, cell, 0.1, V(x + rightX * right * cell, y + up * cell, z + rightZ * right * cell), [0, turn, 0]));
     this.points.set(id, V(x, y, z));
   }
+
+  /** a mark's picture: one small box for each lit cell. `cellBox` makes the cell `right` cells right and `up` cells up of the middle */
+  private picture(id: string, picture: string[], material: THREE.Material, cellBox: (right: number, up: number) => THREE.BufferGeometry) {
+    const built = picture.map((row, r) => [...row].map((cell, c) => {
+      if (cell !== '#') return '.';
+      this.kit.add(material, cellBox(c - 2, 2 - r));
+      return '#';
+    }).join(''));
+    this.cells.set(id, built);
+  }
+
+  /** the picture each mark was built with, cell for cell (voyage.ts gives the same rows) */
+  readonly cells = new Map<string, string[]>();
 
   /** which way each far mark's board faces (a unit vector on the ground); `backed`: something solid stands behind it, so only its front shows */
   readonly boards = new Map<string, { x: number; z: number; backed: boolean }>();
@@ -143,21 +158,25 @@ export class Landmarks {
         // on the gallery rail, a quarter turn round from the gallery door (the west side is kept clear: the view of the stack)
         const angle = lighthouse.galleryDoorA + Math.PI / 2;
         const ux = Math.cos(angle), uz = Math.sin(angle);
-        this.board(mark.id, x + ux * 3.3, lighthouse.galleryY + 2.1, z + uz * 3.3, Math.atan2(ux, uz), 2.1, 1.5, true);
+        this.board(mark.id, mark.picture, x + ux * 3.3, lighthouse.galleryY + 2.1, z + uz * 3.3, Math.atan2(ux, uz), 2.1, 1.5, true);
       } else if (mark.kind === 'far') {
         const { size, seenFrom } = mark.board ?? { size: 1.5, seenFrom: [0, 0] as V2 };
-        this.board(mark.id, x, this.hf.height(x, z) + mark.height, z, Math.atan2(seenFrom[0] - x, seenFrom[1] - z), Math.min(mark.height, 6), size);
+        this.board(mark.id, mark.picture, x, this.hf.height(x, z) + mark.height, z, Math.atan2(seenFrom[0] - x, seenFrom[1] - z), Math.min(mark.height, 6), size);
       }
       else if (mark.id === 'houseMark') {
         const { at, out } = lighthouse.keeperWall;
         const face = V(at.x + out[0] * 0.03, at.y + 1.25, at.z + out[1] * 0.03);
         const turn = Math.atan2(out[0], out[1]);
-        for (const lean of [-Math.PI / 4, Math.PI / 4]) this.kit.add(this.paint, box(0.8, 0.13, 0.02, face, [0, turn, lean]));
+        // on the wall, upright
+        const cell = 0.17, rightX = Math.cos(turn), rightZ = -Math.sin(turn);
+        this.picture(mark.id, mark.picture, this.paint, (right, up) => box(cell, cell, 0.02, V(face.x + rightX * right * cell, face.y + up * cell, face.z + rightZ * right * cell), [0, turn, 0]));
         this.points.set(mark.id, V(at.x + out[0] * 1.2, at.y - 0.35, at.z + out[1] * 1.2));
       } else {
         // painted on the deck (or the ground) underfoot
         const y = Math.max(this.hf.height(x, z), this.colliders.surfaceAt(x, z, 1e9)?.y ?? -1e9);
-        for (const lean of [-Math.PI / 4, Math.PI / 4]) this.kit.add(this.paint, box(0.9, 0.02, 0.14, V(x, y + 0.02, z), [0, lean, 0]));
+        // flat, its top to the north
+        const cell = 0.19;
+        this.picture(mark.id, mark.picture, this.paint, (right, up) => box(cell, 0.02, cell, V(x + right * cell, y + 0.02, z - up * cell), [0, 0, 0]));
         this.points.set(mark.id, V(x, y, z));
       }
     }

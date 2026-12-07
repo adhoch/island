@@ -16,7 +16,7 @@ import type { Input, Intent } from '../player/Input';
 import type { CameraRig } from '../player/CameraRig';
 import { Raft } from './Raft';
 import { PULSE_READY, nearestOnMap, pressPulse, pulseCharge, pulseRefusal, pulseWanted, stepPulse, type PulseState } from './pulse';
-import { MARKS, MOORINGS, NIGHT_FOR_TORCH, TORCH_LIGHT, RAFT_RADIUS, RAFT_SPEED, SCOPE_FOV, type Mooring } from './voyage';
+import { MARKS, MOORINGS, NIGHT_FOR_TORCH, TORCH_LIGHT, RAFT_RADIUS, RAFT_SPEED, SCOPE_FOV, markOrder, type Mooring } from './voyage';
 import { Scope } from './Scope';
 import type { AudioSystem } from '../audio/Audio';
 import type { TimeOfDay } from '../sky/TimeOfDay';
@@ -24,14 +24,14 @@ import type { Sky } from '../sky/Sky';
 import type { Lighthouse } from '../world/Lighthouse';
 import { ITEMS, MADE, HIDDEN_WEAPONS, has, holdable, kindOf, pickSpots, thing, type ItemDef, type HideSpot, type Thing } from './items';
 import { buildPlaceholder } from './placeholders';
-import { Journal, type JournalEntry } from './Journal';
+import { Journal, type JournalEntry, type LockView, type LogEntry } from './Journal';
 import { Compass } from './Compass';
 import { Landmarks } from './Landmarks';
 import { freshSave, loadSave, storeSave, type Difficulty, type SaveData } from './Save';
-import { actStep, collectItem, combine, nextStep, storyDone, bringRaft, openChest, seeMark, type SeeContext } from './rules';
+import { actStep, collectItem, combine, nextStep, settle, storyDone, bringRaft, seeMark, type SeeContext } from './rules';
 import {
-  DIAL, KEY_HALVES, MESSAGES, NOTE, PLACES, REST_UNTIL, RESTS, SKERRY_BEARING, STEPS, bearingToBeamAngle, entryText, pictureClue,
-  pointBearing, type PlaceId, type StoryStep, type V2,
+  DIAL, KEY_HALVES, MESSAGES, NOTE, PLACES, REST_UNTIL, RESTS, SKERRY_BEARING, STEPS, bearingToBeamAngle, chestCode, entrySigns, entryText,
+  lockChoices, pictureClue, pointBearing, type LockKind, type PlaceId, type StoryStep, type V2,
 } from './story';
 
 /** how close (m) the player must be to pick an item up, and how far away the beeps start */
@@ -51,6 +51,8 @@ const PARKED = -200;
 const STORY_PICKUPS: Record<string, string> = { bottle: 'bottle', tornLeft: 'tornLeft', tin: 'tin', lens: 'lens' };
 /** how many steps are done when the lamp has been set and the captain's shelter not yet opened */
 const BEAM_HELD_AT = STEPS.findIndex((step) => step.kind === 'dial') + 1;
+/** how many steps are done when the story waits for the captain's marks */
+const MARKS_AT = STEPS.findIndex((step) => step.kind === 'marks');
 /** seconds the beam rests on a wrong setting before it turns again */
 const WRONG_SETTING_HOLD = 12;
 /** a board counts as seen when the view is at least this far from edge-on (the cosine between the view and the board's facing) */
@@ -104,7 +106,6 @@ type Target =
   | { kind: 'rest'; prompt: string; distance: number }
   | { kind: 'board'; prompt: string; distance: number }
   | { kind: 'mooring'; mooring: Mooring; prompt: string; distance: number }
-  | { kind: 'captainChest'; prompt: string; distance: number }
   | { kind: 'stepOff'; prompt: string; distance: number };
 
 export class Game {
@@ -178,6 +179,8 @@ export class Game {
     // an item that no longer exists (the list was edited) is simply forgotten; made and used things are left alone
     this.save.found = this.save.found.filter((id) => ITEMS.some((i) => i.id === id));
     this.save.step = Math.min(this.save.step, STEPS.length);
+    // (a save from before the marks and the chest were steps of the story may already be past them)
+    this.save = settle(this.save);
     this.landmarks = new Landmarks(d.hf, d.colliders, d.lighthouse);
     this.story.name = 'story';
     this.story.add(this.landmarks.group);
@@ -245,12 +248,13 @@ export class Game {
         near = p;
       }
     }
-    const step = nextStep(this.save);
-    const stepAt = step?.place ? this.stepPoints.get(step.place) : undefined;
-    const lying = step ? this.storyThings.get(step.id) : undefined;
+    // (with the story over, its last place stays: the captain's chest can still be looked into)
+    const step = nextStep(this.save) ?? STEPS[STEPS.length - 1];
+    const stepAt = step.place ? this.stepPoints.get(step.place) : undefined;
+    const lying = this.storyThings.get(step.id);
     if (lying && stepAt) {
       lying.rotation.y = t * 1.4;
-      lying.position.y = stepAt.y + this.lift(step!.id) + Math.sin(t * 2) * 0.12;
+      lying.position.y = stepAt.y + this.lift(step.id) + Math.sin(t * 2) * 0.12;
     }
 
     const active = shown && !this.journal.open;
@@ -288,6 +292,10 @@ export class Game {
     }
     const place = wanted.place ? this.stepPoints.get(wanted.place) : undefined;
     if (place) candidates.push({ at: [place.x, place.z], point: place });
+    for (const markId of wanted.marks) {
+      const point = this.landmarks.points.get(markId)!;
+      candidates.push({ at: [point.x, point.z], point });
+    }
     const { pos } = this.d.player;
     return nearestOnMap([pos.x, pos.z], candidates)?.point ?? null;
   }
@@ -306,7 +314,7 @@ export class Game {
     if (step && stepAt) {
       const lying = STORY_PICKUPS[step.id] !== undefined;
       const distance = this.reach(stepAt);
-      if (closer(distance) && (lying || Math.abs(p.y - stepAt.y) <= LEVEL)) best = { kind: 'step', step, prompt: step.prompt, distance };
+      if (closer(distance) && (lying || Math.abs(p.y - stepAt.y) <= LEVEL)) best = { kind: 'step', step, prompt: storyDone(this.save) ? "Look in the captain's chest" : step.prompt, distance };
     }
     for (const rest of RESTS) {
       const at = this.landmarks.points.get(rest.id)!;
@@ -317,8 +325,6 @@ export class Game {
       const distance = this.reach(this.landmarks.points.get(mooring.id)!);
       if (closer(distance)) best = { kind: 'mooring', mooring, prompt: has(this.save).includes('raft') ? 'Call your raft to this post' : 'Look at the mooring post', distance };
     }
-    const chest = this.landmarks.points.get('captainChest')!;
-    if (closer(this.reach(chest)) && Math.abs(p.y - chest.y) <= LEVEL) best = { kind: 'captainChest', prompt: "Open the captain's chest", distance: this.reach(chest) };
     // the raft, from the shallows beside it or swimming up to it (not in mid-jump)
     if (this.raft.afloat && this.d.player.state !== 'air') {
       const distance = Math.max(0, Math.hypot(this.raft.x - p.x, this.raft.z - p.z) - RAFT_RADIUS);
@@ -333,7 +339,6 @@ export class Game {
     else if (target.kind === 'board') this.board();
     else if (target.kind === 'stepOff') this.stepOff();
     else if (target.kind === 'mooring') this.callRaft(target.mooring);
-    else if (target.kind === 'captainChest') this.openCaptainChest();
     else this.act(target.step, facing);
   }
 
@@ -366,6 +371,9 @@ export class Game {
       raftAt: this.save.raftAt,
       marks: [...this.save.marks],
       scoped: this.d.rig.scoped,
+      /** the book shows a new page of the log, or a chest's lock */
+      reading: this.journal.reading,
+      locking: this.journal.locking,
       /** the Find pulse */
       pulse: { phase: this.pulse.phase, charge: pulseCharge(this.pulse, this.save.difficulty) },
       /** the torch light's intensity now, and where it is */
@@ -373,6 +381,9 @@ export class Game {
       torchAt: at(this.d.torchLight.position),
       moorings: Object.fromEntries(MOORINGS.map((mooring) => [mooring.id, at(this.landmarks.points.get(mooring.id)!)])),
       markPlaces: Object.fromEntries(MARKS.map((mark) => [mark.id, at(this.landmarks.points.get(mark.id)!)])),
+      /** the picture each mark was built with in the world, and whether the near marks' paint is lit */
+      markCells: Object.fromEntries(this.landmarks.cells),
+      marksLit: this.marksLit,
       captainChest: at(this.landmarks.points.get('captainChest')!),
     };
   }
@@ -500,9 +511,37 @@ export class Game {
     this.save = outcome.save;
     this.equip(this.save.equipped, false);
     const made = thing(outcome.gave[0]);
-    this.journal.announce(`You made the ${made?.name ?? 'new thing'}!`, this.save.step > stepBefore ? "A new page is in the keeper's log." : (made?.blurb ?? ''));
+    const page = this.save.step > stepBefore;
+    if (!page) this.journal.announce(`You made the ${made?.name ?? 'new thing'}!`, made?.blurb ?? '');
     this.fanfare();
     this.changed();
+    // joining them was a step of the story: its page takes the bag's place
+    if (page) this.journal.openPage(this.logEntry(stepBefore));
+  }
+
+  /** the page step `index` adds to the keeper's log, as this hunt and this difficulty tell it */
+  private logEntry(index: number): LogEntry {
+    const { difficulty, seed } = this.save;
+    return { title: STEPS[index].title, text: entryText(index, difficulty, seed), clue: difficulty === 'easy' ? pictureClue(index) : null, signs: entrySigns(index, difficulty, seed) };
+  }
+
+  /** a chest's lock as the journal draws it: Easy shows what to copy, Hard leaves the working out to the player */
+  private lockView(lock: LockKind): LockView {
+    const { difficulty, seed } = this.save;
+    const easy = difficulty === 'easy';
+    const choices = lockChoices(seed, lock, difficulty);
+    if (lock === 'signs') {
+      const code = chestCode(seed);
+      return {
+        kind: lock, title: "The sea chest's lock", choices, slots: code.signs.length, letters: !easy, answer: easy ? code.signs : null, pictures: null,
+        sub: easy ? "Tap these three signs from the first stone's page, in this order." : `Three letters open it. The stone said: ${code.riddle}`,
+      };
+    }
+    return {
+      kind: lock, title: "The captain's chest", choices, slots: MARKS.length, letters: false, answer: null,
+      pictures: MARKS.map((mark) => ({ picture: mark.picture, label: easy ? mark.place.replace(/^the /, '') : null })),
+      sub: easy ? `Tap the five pictures in the letter's order: ${markOrder(seed).map((mark) => MARKS[mark].place).join(', ')}.` : "Tap the five marks' pictures in the order the captain's letter gives.",
+    };
   }
 
   private equip(id: string | null, store = true) {
@@ -560,11 +599,11 @@ export class Game {
     const held = has(save);
     this.journal.render(HIDDEN_WEAPONS.map(hidden), save.finder, this.touch(), {
       others: [...given, ...ITEMS.filter((def) => kindOf(def) !== 'weapon').map(hidden)],
-      log: STEPS.slice(0, save.step).map((step, index) => ({ title: step.title, text: entryText(index, save.difficulty), clue: easy ? pictureClue(index) : null })),
+      log: STEPS.slice(0, save.step).map((_, index) => this.logEntry(index)),
       difficulty: save.difficulty,
       note: held.includes('note') ? (easy ? [NOTE.easy] : NOTE.hard) : null,
-      key: !easy && held.includes('cipherKey') ? [...KEY_HALVES.keyA, ...KEY_HALVES.keyB] : null,
-      marks: held.includes('spyglass') || held.includes('torch') ? MARKS.map((mark) => ({ hint: mark.hint, seen: save.marks.includes(mark.id) })) : null,
+      key: easy ? null : held.includes('cipherKey') ? [...KEY_HALVES.keyA, ...KEY_HALVES.keyB] : held.includes('keyA') ? [...KEY_HALVES.keyA] : null,
+      marks: save.step >= MARKS_AT ? MARKS.map((mark) => ({ hint: mark.hint, seen: save.marks.includes(mark.id), name: mark.name, picture: mark.picture })) : null,
     });
   }
 
@@ -659,19 +698,6 @@ export class Game {
     this.changed();
   }
 
-  private openCaptainChest() {
-    const outcome = openChest(this.save);
-    if (!outcome.ok) {
-      if (outcome.message) this.journal.tell(MESSAGES[outcome.message]);
-      return;
-    }
-    this.save = outcome.save;
-    const names = outcome.gave.map((id) => thing(id)?.name ?? id);
-    this.journal.announce("The captain's chest is open!", `Inside: the ${names.join(' and ')}. ${has(this.save).includes('raft') ? 'It is on your raft now, and the raft goes much faster.' : 'It is for a raft. Build one, and it will go much faster.'}`);
-    this.fanfare();
-    this.changed();
-  }
-
   // ---- the spyglass, the torch and the captain's marks
 
   /**
@@ -726,13 +752,15 @@ export class Game {
     }
     // the near marks' paint shows by torchlight, by its own rule
     const torchLit = this.save.equipped === 'torch' && tod.night >= NIGHT_FOR_TORCH && !this.sailing && player.state === 'ground';
-    if (torchLit) this.landmarks.lightMarks(0.5 / exposure);
+    // the marks are a chapter of the story: until it comes the paint stays dark and nothing is looked for
+    const wanted = this.save.step >= MARKS_AT;
+    if (torchLit && wanted) this.landmarks.lightMarks(0.5 / exposure);
     else if (this.marksLit) this.landmarks.lightMarks(0);
-    this.marksLit = torchLit;
+    this.marksLit = torchLit && wanted;
 
     let sighted = '';
     for (const mark of MARKS) {
-      if (this.save.marks.includes(mark.id)) continue;
+      if (!wanted || this.save.marks.includes(mark.id)) continue;
       const at = this.landmarks.points.get(mark.id)!;
       if (mark.kind === 'near') {
         if (torchLit && this.reach(at) < NEAR_MARK) this.record(mark.id, { scoped: false, torch: true, night: tod.night });
@@ -754,9 +782,11 @@ export class Game {
     this.save = outcome.save;
     this.sighting = { id: '', seconds: 0 };
     const seen = this.save.marks.length;
-    this.journal.announce("You found one of the captain's marks!", seen >= MARKS.length ? 'That is all five. His chest on the little palm island will open now.' : `${seen} of ${MARKS.length} seen. Look in your bag for hints.`);
     this.fanfare();
     this.changed();
+    // the fifth ends the chapter: its page says where the chest is
+    if (seen >= MARKS.length) this.journal.openPage(this.logEntry(MARKS_AT));
+    else this.journal.announce("You found one of the captain's marks!", `${seen} of ${MARKS.length} seen. Its picture is in your bag.`);
   }
 
   // ---- the story
@@ -817,8 +847,12 @@ export class Game {
   }
 
   /** try the waiting story step, here */
-  private act(step: StoryStep, facing: number, pick?: number) {
-    const outcome = actStep(this.save, step.id, { night: this.d.tod.night, facing, pick });
+  private act(step: StoryStep, facing: number, pick?: number, code?: number[]) {
+    const outcome = actStep(this.save, step.id, { night: this.d.tod.night, facing, pick, code });
+    if (outcome.message === 'chooseLock' && step.lock) {
+      this.journal.openLock(this.lockView(step.lock), (set) => this.act(step, facing, undefined, set));
+      return;
+    }
     if (outcome.message === 'chooseDial') {
       const easy = this.save.difficulty === 'easy';
       const dial = DIAL[this.save.difficulty];
@@ -833,12 +867,10 @@ export class Game {
     }
     this.save = outcome.save;
     this.wrongSetting.seconds = 0;
-    const names = outcome.gave.map((id) => thing(id)?.name ?? id);
-    this.journal.announce(step.title, storyDone(this.save)
-      ? `In your bag: ${names.join(' and ')}. You solved the keeper's mystery!`
-      : names.length ? `In your bag: ${names.join(' and ')}. The keeper's log has a new page.` : "The keeper's log has a new page.");
     this.fanfare();
     this.changed();
+    // the page the step earned, in front of the player to read
+    this.journal.openPage(this.logEntry(STEPS.indexOf(step)));
   }
 
   /** the lamp stops on the skerry once the dial is set, until the captain's shelter is opened; then it turns again */

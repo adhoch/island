@@ -576,13 +576,13 @@ criterion('S37', (problems) => {
     gate('tin, empty bag', tin, 'tin', 'needRod');
     gate('tin, pole only', build(tin, 'pole'), 'tin', 'needRod');
     pass('tin, rod in the bag (not held)', { ...build(tin, 'rod'), equipped: null }, 'tin');
-    said.push(`tin: "${MESSAGES.needRod}"`);
+    said.push(`tin without the rod: needRod "${MESSAGES.needRod}"`);
     const note = waitingAt('note');
     gate('note, no torch', note, 'note', 'needTorch');
     gate('note, torch in the bag but not held', { ...build(note, 'torch'), equipped: null }, 'note', 'needTorch');
     gate('note, torch owned, spyglass held', { ...build(note, 'torch'), equipped: 'spyglass' }, 'note', 'needTorch');
     pass('note, torch held', { ...build(note, 'torch'), equipped: 'torch' }, 'note');
-    said.push(`note: "${MESSAGES.needTorch}"`);
+    said.push(`note without the torch in the hand: needTorch "${MESSAGES.needTorch}"`);
     const shelter = waitingAt('shelter'), withRaft = build(shelter, 'raft');
     const [sx, sz] = PLACES.shelter.at;
     gate('shelter, no raft', shelter, 'shelter', 'needRaft');
@@ -593,7 +593,7 @@ criterion('S37', (problems) => {
     pass(`shelter, raft ${BERTH_NEAR - 1} m away`, { ...withRaft, raftAt: [sx, sz - BERTH_NEAR + 1, 0] }, 'shelter');
     const berthed = bringRaft(withRaft, SKERRY_BERTH.id).save;
     pass('shelter, raft at the skerry berth', berthed, 'shelter');
-    said.push(`shelter: "${MESSAGES.needRaft}" (berth ${distance([berthed.raftAt![0], berthed.raftAt![1]], PLACES.shelter.at).toFixed(0)} m from the shelter, limit ${BERTH_NEAR} m)`);
+    said.push(`shelter with no raft, with a raft never launched, at the village, or ${BERTH_NEAR + 1} m away: needRaft "${MESSAGES.needRaft}" (it opens at ${BERTH_NEAR - 1} m and at the skerry berth, ${distance([berthed.raftAt![0], berthed.raftAt![1]], PLACES.shelter.at).toFixed(0)} m from the shelter, limit ${BERTH_NEAR} m; the no-raft case is refused even with a raft position saved near)`);
     // out of turn: no message, the same save
     for (const stepId of ['tin', 'note', 'shelter', 'chest', 'captainChest']) {
       const early = actStep(start('easy'), stepId, { night: 1, facing: 0, code: [0, 1, 2] });

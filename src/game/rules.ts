@@ -8,7 +8,7 @@
 import { ITEMS, RECIPES, has, holdable, thing } from './items';
 import type { SaveData } from './Save';
 import { CHEST, MARKS, MOORINGS, NIGHT_FOR_TORCH } from './voyage';
-import { DIAL, PLACES, SIGHT_BEARING, SIGHT_TOLERANCE, STEPS, bearingDifference, type MessageId, type Place, type StoryStep } from './story';
+import { DIAL, SIGHT_BEARING, SIGHT_TOLERANCE, STEPS, bearingDifference, type MessageId, type StoryStep } from './story';
 
 export interface Outcome {
   save: SaveData;
@@ -141,10 +141,4 @@ export function available(save: SaveData): string[] {
   for (const recipe of RECIPES) if (held.includes(recipe.inputs[0]) && held.includes(recipe.inputs[1])) moves.push(`combine:${recipe.inputs[0]}+${recipe.inputs[1]}`);
   for (const item of ITEMS) if (!save.found.includes(item.id)) moves.push(`collect:${item.id}`);
   return moves;
-}
-
-/** where the helper arrow and the beeps may lead for the story: the waiting step's place on Easy, never on Hard */
-export function helperPlace(save: SaveData): Place | null {
-  const step = nextStep(save);
-  return save.difficulty === 'easy' && step?.place ? PLACES[step.place] : null;
 }

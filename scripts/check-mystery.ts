@@ -10,7 +10,8 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { ITEMS, MADE, RECIPES, HIDDEN_WEAPONS, ORIGINAL_ITEMS, has, kindOf, pickSpots, thing } from '../src/game/items';
 import { freshSave, parseSave, type Difficulty, type SaveData } from '../src/game/Save';
-import { actStep, bringRaft, collectItem, combine, helperPlace, nextStep, openChest, seeMark, storyDone, type ActContext } from '../src/game/rules';
+import { actStep, bringRaft, collectItem, combine, nextStep, openChest, seeMark, storyDone, type ActContext } from '../src/game/rules';
+import { PULSE_READY, RECHARGE_SECONDS, SHOW_SECONDS, nearestOnMap, pressPulse, pulseCharge, pulseRefusal, pulseWanted, stepPulse, type PulseState } from '../src/game/pulse';
 import { CHEST, MARKS, MOORINGS, NIGHT_FOR_TORCH, RAFT_SPEED, isSea } from '../src/game/voyage';
 import { TOUCH_BUTTONS } from '../src/player/Touch';
 import {
@@ -189,14 +190,11 @@ criterion('S7', (problems) => {
     if (clue && nextIsHere) problems.push(`${step.id}: a picture clue that points from a place to itself`);
     if (clue && step.hard.includes('{lead}') && !hard.includes(`${clue.paces} paces`)) problems.push(`${step.id}: the Hard page does not give the pace count`);
   });
-  const waiting: SaveData = { ...start('easy'), step: 1 };
-  if (helperPlace(waiting) !== PLACES.stone1) problems.push('Easy: the helper does not point at the waiting step');
-  if (helperPlace({ ...waiting, difficulty: 'hard' }) !== null) problems.push('Hard: the helper points at a story step');
   if (DIAL.easy.points !== 8 || DIAL.hard.points !== 16) problems.push('the dial does not offer 8 signs on Easy and 16 points on Hard');
   const atDial: SaveData = { ...start('hard'), step: STEPS.findIndex((step) => step.kind === 'dial'), made: ['signalLens'] };
   if (actStep(atDial, 'lamp', rightContext(atDial)).message !== 'needKey') problems.push('Hard: the dial works without the cipher key');
   if (!actStep({ ...atDial, difficulty: 'easy' }, 'lamp', rightContext({ ...atDial, difficulty: 'easy' })).ok) problems.push('Easy: the dial needs the cipher key');
-  return `${STEPS.length} pages: Easy one sentence with a picture clue, Hard prose with paces; helper leads on Easy only; dial 8 signs / 16 points; Hard needs the key`;
+  return `${STEPS.length} pages: Easy one sentence with a picture clue, Hard prose with paces; dial 8 signs / 16 points; Hard needs the key`;
 });
 
 // ---- S9: enough new things, weapons and recipes
@@ -396,6 +394,110 @@ criterion('S29', (problems) => {
     }
   }
   return `${codes.size} key codes read by the game, each with a touch button (${[...codes].map((code) => `${code} > ${buttons.get(code)?.label}`).join(', ')}), none unmapped; at ${WIDTH}x${HEIGHT} all ${boxes.length} buttons (${boxes.map((b) => b.label).join(', ')}) lie wholly inside the viewport, the leftmost edge at x ${left.toFixed(0)} px is right of the stick's 45% line at ${(WIDTH * 0.45).toFixed(0)} px, and no two overlap (smallest gap ${gap.toFixed(1)} px)`;
+});
+
+// ---- S35, S39: the Find pulse: what it points at, how long it shows, how it recharges, and what it says with nothing to point at
+{
+  /** the pulse's target for a save, standing at `from`: the candidates are the story place and the hidden things, at their places in the data */
+  const targetOf = (save: SaveData, from: V2) => {
+    const wanted = pulseWanted(save);
+    const spots = pickSpots(save.seed);
+    const candidates = wanted.items.map((id) => ({ id, at: spots.get(id)!.at as V2 }));
+    if (wanted.place) candidates.push({ id: `place:${wanted.place}`, at: PLACES[wanted.place].at as V2 });
+    return nearestOnMap(from, candidates);
+  };
+  const everything = ITEMS.map((item) => item.id);
+  const mapStep = STEPS.findIndex((step) => step.id === 'map');
+  /** run the pulse for `seconds` in 60 Hz steps */
+  const run = (state: PulseState, seconds: number, hasTarget: boolean, difficulty: Difficulty) => {
+    for (let i = 0; i < Math.round(seconds * 60); i++) state = stepPulse(state, 1 / 60, hasTarget, difficulty);
+    return state;
+  };
+  criterion('S35', (problems) => {
+    const waiting: SaveData = { ...start('hard'), step: 1 };
+    const spots = pickSpots(waiting.seed);
+    const stone = PLACES.stone1.at as V2;
+    const firstItem = ITEMS[0].id, itemAt = spots.get(firstItem)!.at as V2;
+    for (const difficulty of ['easy', 'hard'] as const) {
+      const save = { ...waiting, difficulty };
+      if (targetOf(save, [stone[0] + 1, stone[1]])?.id !== 'place:stone1') problems.push(`${difficulty}: beside the story place the pulse does not point at it`);
+      if (targetOf(save, [itemAt[0] + 1, itemAt[1]])?.id !== firstItem) problems.push(`${difficulty}: beside a hidden thing the pulse does not point at it`);
+    }
+    const atMap: SaveData = { ...start('hard'), step: mapStep };
+    if (nextStep(atMap)?.place !== null) problems.push('the map step has a place: the no-place cases test nothing');
+    if (targetOf(atMap, stone)?.id.startsWith('place:') !== false) problems.push('a step with no place and things still hidden: the pulse does not point at a hidden thing');
+    if (targetOf({ ...atMap, found: everything }, stone) !== null) problems.push('a step with no place and nothing hidden: the pulse has a target');
+    if (targetOf({ ...start('hard'), step: STEPS.length, found: everything }, stone) !== null) problems.push('story finished and nothing hidden: the pulse has a target');
+
+    // timing
+    if (pressPulse(PULSE_READY, false) !== PULSE_READY) problems.push('a press with no target started something');
+    let state = pressPulse(PULSE_READY, true);
+    if (state.phase !== 'showing') problems.push('a press when ready, with a target, does not show');
+    if (run(state, SHOW_SECONDS - 0.1, true, 'hard').phase !== 'showing' || run(state, SHOW_SECONDS + 0.1, true, 'hard').phase !== 'recharging') problems.push(`the showing does not last ${SHOW_SECONDS} s`);
+    const mid = run(state, 2, true, 'hard');
+    if (pressPulse(mid, true) !== mid) problems.push('a press while showing changed something');
+    // the target goes mid-showing: with a successor the showing runs on to the same end; with none it ends ready, no recharge
+    const carried = run(mid, SHOW_SECONDS - 2 - 0.1, true, 'hard'), over = run(mid, SHOW_SECONDS - 2 + 0.1, true, 'hard');
+    if (carried.phase !== 'showing' || over.phase !== 'recharging') problems.push('a showing whose target changed does not end at the same time');
+    const gone = stepPulse(mid, 1 / 60, false, 'hard');
+    if (gone.phase !== 'ready' || pulseCharge(gone, 'hard') !== 1) problems.push('a showing with nothing left to point at does not end ready');
+    state = run(state, SHOW_SECONDS + 0.01, true, 'hard');
+    const recharging = run(state, 5, true, 'hard');
+    if (pressPulse(recharging, true) !== recharging) problems.push('a press while recharging changed something');
+    for (const difficulty of ['easy', 'hard'] as const) {
+      const length = RECHARGE_SECONDS[difficulty];
+      if (run(state, length - 0.2, true, difficulty).phase !== 'recharging' || run(state, length + 0.1, true, difficulty).phase !== 'ready') problems.push(`${difficulty}: the recharge does not take ${length} s`);
+      const half = pulseCharge(run(state, length / 2, true, difficulty), difficulty);
+      if (Math.abs(half - 0.5) > 0.02) problems.push(`${difficulty}: the charge at half the recharge is ${half.toFixed(2)}`);
+    }
+    // 12 s into a Hard recharge the difficulty is changed to Easy: 12 s is past Easy's length, so the pulse is ready at once
+    const twelve = run(state, 12, true, 'hard');
+    if (twelve.phase !== 'recharging' || stepPulse(twelve, 1 / 60, true, 'easy').phase !== 'ready') problems.push('a Hard recharge at 12 s is not ready at once on Easy');
+    return `(target, same on Easy and Hard) beside the story place: that place; beside a hidden thing: that thing; a step with no place (the map) and things hidden: a hidden thing; no place and nothing hidden: none; story finished and nothing hidden: none. (timing) a press with a target shows for ${SHOW_SECONDS} s, then recharges ${RECHARGE_SECONDS.hard} s on Hard and ${RECHARGE_SECONDS.easy} s on Easy with the charge 0.5 at half way; a press while showing, while recharging, or with no target changes nothing; a target gone mid-showing with a successor ends at the same time, with none ends ready at once with charge 1; a Hard recharge at 12 s is ready at once when set to Easy`;
+  });
+  criterion('S39', (problems) => {
+    const finished: SaveData = { ...start('easy'), step: STEPS.length, found: everything };
+    const inBag: SaveData = { ...start('easy'), step: mapStep, found: everything };
+    if (pulseRefusal(finished) !== 'findNothing') problems.push('story finished and nothing hidden: the wrong line');
+    if (pulseRefusal(inBag) !== 'findInBag') problems.push('a step with no place and nothing hidden: the wrong line');
+    for (const save of [finished, inBag]) {
+      if (targetOf(save, [0, 0]) !== null) problems.push('a refusal case has a target');
+      if (pressPulse(PULSE_READY, false).phase !== 'ready') problems.push('a refused press started a recharge');
+    }
+    if (!/bag/i.test(MESSAGES.findInBag) || !/nothing left to find/i.test(MESSAGES.findNothing)) problems.push('the lines do not say what they should');
+    return `with nothing to point at a press starts nothing and says, story finished: "${MESSAGES.findNothing}"; story waiting on a step with no place: "${MESSAGES.findInBag}"`;
+  });
+}
+
+// ---- S40: the save keeps its shape; the helper switch's flag still loads
+criterion('S40', (problems) => {
+  const keys = Object.keys(freshSave()).sort().join();
+  const at4eece43 = ['seed', 'found', 'equipped', 'finder', 'made', 'used', 'step', 'difficulty', 'raftAt', 'marks'].sort().join();
+  if (keys !== at4eece43) problems.push(`a fresh save's keys are ${keys}`);
+  const off = parseSave(JSON.parse(JSON.stringify({ ...freshSave(), finder: false })));
+  if (off?.finder !== false) problems.push('a save with the helper switched off did not load with it off');
+  if (off && pressPulse(PULSE_READY, pulseWanted(off).items.length > 0).phase !== 'showing') problems.push('a save with the helper switched off has no pulse');
+  return `a fresh save has exactly the ten keys of 4eece43 (${keys}); a save with finder false loads with it false and the pulse still starts (the two earlier shapes: S32)`;
+});
+
+// ---- S37: the Find control has a key and a touch button, and five buttons fit a small landscape phone
+criterion('S37', (problems) => {
+  const codes = new Set(gameSources.flatMap((source) => [...source.text.matchAll(/input\.hit\('([A-Za-z0-9]+)'\)/g)].map((match) => match[1])));
+  const find = TOUCH_BUTTONS.find((button) => button.code === 'KeyG');
+  if (!codes.has('KeyG')) problems.push('the game layer does not read KeyG');
+  if (!find || find.label !== 'Find') problems.push('there is no touch button labelled Find for KeyG');
+  for (const code of codes) if (!TOUCH_BUTTONS.some((button) => button.code === code)) problems.push(`${code} has no touch button`);
+  if (TOUCH_BUTTONS.length !== 5) problems.push(`${TOUCH_BUTTONS.length} touch buttons, not five`);
+  const WIDTH = 640, HEIGHT = 360;
+  const boxes = TOUCH_BUTTONS.map((button) => ({ label: button.label, x: WIDTH - button.right, y: HEIGHT - button.bottom, r: button.size / 2 }));
+  let gap = Infinity;
+  for (const b of boxes) {
+    if (b.x - b.r < WIDTH * 0.45 || b.x + b.r > WIDTH || b.y - b.r < 0 || b.y + b.r > HEIGHT) problems.push(`${b.label} does not lie inside the right part of a ${WIDTH}x${HEIGHT} screen`);
+    for (const other of boxes) if (other !== b) gap = Math.min(gap, Math.hypot(b.x - other.x, b.y - other.y) - b.r - other.r);
+  }
+  if (gap < 0) problems.push(`two buttons overlap by ${(-gap).toFixed(1)} px`);
+  const findBox = boxes.find((b) => b.label === 'Find');
+  return `the game reads ${[...codes].join(', ')}, each with a touch button; KeyG's is labelled Find, centre (${findBox?.x}, ${findBox?.y}) radius ${findBox?.r} at ${WIDTH}x${HEIGHT}; all ${boxes.length} buttons lie right of x = ${WIDTH * 0.45} inside the screen, the smallest gap between two is ${gap.toFixed(1)} px`;
 });
 
 // ---- S32: saves from before the raft load with no raft and no marks

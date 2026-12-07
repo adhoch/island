@@ -62,7 +62,12 @@ const CSS = `
     background: rgba(20, 14, 8, 0.9); font-size: 16px; text-align: center; opacity: 0; transition: opacity 0.3s; }
   #hunt .say.on { opacity: 1; }
   #hunt .count { position: absolute; right: 22px; top: 18px; padding: 6px 12px; border-radius: 999px; background: rgba(20, 14, 8, 0.45); font-size: 14px; letter-spacing: 0.04em; }
-  #hunt .helper { position: absolute; left: 22px; top: 18px; width: 76px; padding: 10px 0 8px; border-radius: 18px; background: rgba(20, 14, 8, 0.5); text-align: center; font-size: 14px; font-weight: 600; display: none; }
+  #hunt .pulse { position: absolute; left: 22px; top: 18px; padding: 7px 14px 9px 8px; border-radius: 14px; background: rgba(20, 14, 8, 0.5); font-size: 15px; font-weight: 600; overflow: hidden; }
+  #hunt .pulse b { display: inline-block; min-width: 1.5em; margin-right: 8px; padding: 1px 7px; border-radius: 6px; background: #f6efe2; color: #2a1c10; text-align: center; }
+  #hunt .pulse i { position: absolute; left: 0; bottom: 0; height: 4px; width: calc(var(--charge, 1) * 100%); background: #ffd45a; }
+  #hunt .pulse[data-ready="0"] { color: rgba(255, 255, 255, 0.55); }
+  #hunt .pulse[data-ready="0"] b { opacity: 0.55; }
+  #hunt .helper { position: absolute; left: 22px; top: 66px; width: 76px; padding: 10px 0 8px; border-radius: 18px; background: rgba(20, 14, 8, 0.5); text-align: center; font-size: 14px; font-weight: 600; display: none; }
   #hunt .helper i { display: block; width: 0; height: 0; margin: 2px auto 8px; border-left: 15px solid transparent; border-right: 15px solid transparent; border-bottom: 34px solid #ffd45a; }
   #hunt .book { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(12, 8, 4, 0.55); pointer-events: auto; }
   #hunt .book.on { display: flex; }
@@ -169,6 +174,9 @@ export class Journal {
   private needle = document.createElement('i');
   private far = document.createElement('span');
   private farShown = -1;
+  /** the Find control's marker: its key, and how far it has recharged */
+  private pulse = document.createElement('div');
+  private pulseShown = '';
   private book = document.createElement('div');
   private page = document.createElement('div');
   private bannerT = 0;
@@ -202,7 +210,11 @@ export class Journal {
     this.helper.className = 'helper';
     this.helper.append(this.needle, this.far);
     // (the messages come after the book, so they show over the open bag: joining two things answers there)
-    this.root.append(this.count, this.helper, this.prompt, this.book, this.say, this.banner);
+    this.pulse.className = 'pulse';
+    const pulseKey = document.createElement('b');
+    pulseKey.textContent = 'G';
+    this.pulse.append(pulseKey, 'Find', document.createElement('i'));
+    this.root.append(this.count, this.pulse, this.helper, this.prompt, this.book, this.say, this.banner);
     document.body.appendChild(this.root);
   }
 
@@ -227,7 +239,28 @@ export class Journal {
     this.prompt.style.opacity = '1';
   }
 
-  /** point the helper arrow `angle` radians clockwise from straight ahead; null hides it */
+  /**
+   * The Find control: ready or not, and how far it has recharged (0 to 1). On a keyboard a marker names the key; on a
+   * touch screen the Find button shows it. The marker is put away while the bag is open.
+   */
+  setPulse(ready: boolean, charge: number, touch: boolean) {
+    const shown = `${ready ? 1 : 0} ${charge.toFixed(2)} ${touch || this.open ? 0 : 1}`;
+    if (shown === this.pulseShown) return;
+    this.pulseShown = shown;
+    this.pulse.style.display = touch || this.open ? 'none' : 'block';
+    // (the touch buttons are made at the first touch, so the Find button is looked for until it is there)
+    for (const control of [this.pulse, document.querySelector<HTMLElement>('#touch button[data-code="KeyG"]')]) {
+      if (!control) {
+        this.pulseShown = '';
+        continue;
+      }
+      control.dataset.ready = ready ? '1' : '0';
+      control.dataset.charge = charge.toFixed(2);
+      control.style.setProperty('--charge', charge.toFixed(2));
+    }
+  }
+
+  /** point the Find arrow `angle` radians clockwise from straight ahead; null hides it */
   setHelper(angle: number | null, metres: number) {
     if (angle === null) {
       if (this.farShown !== -1) this.helper.style.display = 'none';
@@ -348,7 +381,7 @@ export class Journal {
       });
       row.append(join);
     }
-    const fin = el('button', `Helper arrow and beeps: ${finder ? 'on' : 'off'}`, 'soft');
+    const fin = el('button', `Beeps near hidden things: ${finder ? 'on' : 'off'}`, 'soft');
     fin.addEventListener('click', () => this.actions.setFinder(!finder));
     row.append(fin);
     if (more && this.actions.setDifficulty) {
@@ -371,7 +404,7 @@ export class Journal {
     row.append(again);
     const sub = this.combining
       ? 'Tap two things to put them together.'
-      : found === entries.length ? 'You found every weapon on the island!' : 'Read a clue, then go and look. The yellow arrow points to the nearest one.';
+      : found === entries.length ? 'You found every weapon on the island!' : `Read a clue, then go and look. ${this.last.touch ? 'Tap Find' : 'Press G'} and an arrow shows the way for a moment.`;
     const parts: Node[] = [el('h2', 'Your bag'), el('p', sub, 'sub'), cards];
     parts.push(row);
     if (more) {

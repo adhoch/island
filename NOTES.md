@@ -618,3 +618,29 @@ mode at flyover poses or set cameras, hidden objects, `--dsf`, `--bias`); interl
   ~97 MB with `aq-mode=3`, no tune.
 * Not a render fault: the dark strip at the left edge of the reported pool screenshot is in neither the frames nor
   the encode (column means checked over the whole video).
+
+## Night tools (the torch as a light, the Find pulse)
+
+* **The torch is a light.** One `PointLight` (`torch-light`), made in `main.ts` before `setSunLight` and handed to it,
+  so the plants, trunks, cliffs and rocks count it in their light list too (they still ignore the lamps). It exists
+  from the start at intensity 0: nine lights, always, and lighting the torch compiles nothing (walk S41, S28). `Game`
+  puts it 0.3 m over the flame of the torch in the hand and sets `TORCH_LIGHT.shown * fade / exposure`: held steady
+  against the camera's exposure (11x at night, six times that again under the canopy), as the ground disc it replaces
+  was; without that the watch room and the jungle floor burn out. On land and on the raft, not while swimming. The
+  near marks' paint keeps its own rule (night >= 0.5, standing on the ground).
+* **What a light costs was measured on the integrated Radeon 780M** (no RTX 4060 that day, 20-32 fps uncapped): three
+  rounds of none / one (lamp-lit surfaces) / one (plants and rocks too) / eight lights gave -0.7%, +0.7% and +1.2%
+  against a round-to-round noise of up to 7%; 64 lights cost about 17%, so roughly 0.3% a light. The 5% rule set
+  beforehand could not be resolved at that noise; the wide light was kept on the user's decision. Not measured on the
+  RTX 4060 or an iPad. `pnpm perf --out <folder>` writes somewhere other than `E:\shots\island`.
+* **The Find pulse replaces the always-on helper arrow.** G (touch: a fifth button, Find) shows the arrow and distance
+  to the nearest thing to find for 4 s: the nearer on the map of the waiting story place and the hidden things, on
+  both difficulties. Then it recharges, 10 s on Easy and 20 s on Hard, shown on the marker and on the button
+  (`data-ready`, `data-charge`). Rules in `src/game/pulse.ts` (pure). Nothing is saved: a reload starts ready. With
+  nothing to point at it says so and costs nothing. The bag's switch is now beeps only (`finder` in the save).
+
+### Gotchas
+* A function declared inside a `page.evaluate(() => ...)` callback in a tsx script fails in the page with
+  `__name is not defined` (the runner wraps named functions); keep such callbacks to plain statements.
+* `src/main.ts` has CRLF line endings; the other sources have LF.
+* The village huts' fronts have real lamps: to see what the torch adds to a wall, face a hut's back wall.

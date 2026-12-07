@@ -21,6 +21,7 @@ export const TOUCH_BUTTONS: TouchButton[] = [
   { code: 'KeyE', label: 'Grab', right: 168, bottom: 62, size: 72 },
   { code: 'KeyJ', label: 'Bag', right: 60, bottom: 180, size: 60 },
   { code: 'KeyR', label: 'Look', right: 150, bottom: 160, size: 60 },
+  { code: 'KeyG', label: 'Find', right: 250, bottom: 70, size: 60 },
 ];
 
 export interface TouchIntent {
@@ -149,6 +150,8 @@ export class TouchControls {
         background: rgba(20, 14, 8, 0.28); color: #f4efe3; font: 600 14px/1 ui-sans-serif, system-ui, sans-serif; letter-spacing: 0.06em;
         -webkit-tap-highlight-color: transparent; }
       #touch button.down { background: rgba(244, 239, 227, 0.4); }
+      /* a button that is recharging (the game sets data-ready and --charge): dim, with a ring that fills */
+      #touch button[data-ready="0"] { color: rgba(255, 255, 255, 0.5); background: conic-gradient(rgba(255, 212, 90, 0.5) calc(var(--charge, 0) * 360deg), rgba(20, 14, 8, 0.3) 0); }
     `;
     document.head.appendChild(css);
     const root = document.createElement('div');
@@ -162,6 +165,7 @@ export class TouchControls {
     for (const b of TOUCH_BUTTONS) {
       const el = document.createElement('button');
       el.textContent = b.label;
+      el.dataset.code = b.code;
       el.style.width = el.style.height = `${b.size}px`;
       el.style.right = `calc(${b.right - b.size / 2}px + env(safe-area-inset-right, 0px))`;
       el.style.bottom = `calc(${b.bottom - b.size / 2}px + env(safe-area-inset-bottom, 0px))`;

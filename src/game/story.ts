@@ -299,6 +299,8 @@ export const MESSAGES = {
   deepWater: 'The water is too deep to step off here. Sail closer to the shore.',
   chestLocked: "The lid will not move. Five small pictures are carved on it: the captain's five marks.",
   chestEmpty: 'The chest is empty now.',
+  findNothing: 'Nothing left to find. You found it all!',
+  findInBag: 'Nothing to point at just now. Open your bag: two of your things may fit together.',
 };
 
 export type MessageId = keyof typeof MESSAGES;

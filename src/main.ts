@@ -35,6 +35,7 @@ import { Weather } from './sky/Weather';
 import { AudioSystem } from './audio/Audio';
 import { mark, timeline } from './core/timeline';
 import { Game } from './game/Game';
+import { TORCH_LIGHT } from './game/voyage';
 import { adaptiveScale } from './core/adaptive';
 
 /** the wave probe kept at the raft (0 is the player, 1 to 5 the moored boats) */
@@ -94,12 +95,12 @@ async function boot() {
   csm.mapSizes = [Q.shadowMap, ...Array.from({ length: Math.max(0, Q.cascades - 2) }, () => Q.shadowMid), Q.shadowFarMap].slice(0, Q.cascades);
   sunLight.shadow.shadowNode = csm;
   scene.add(sunLight, sunLight.target);
-  // measuring what a torch light costs: none (v0), one seen by what the lamps light (v1), one seen by the plants and
-  // rocks too (v2), eight (v8)
-  const torchTest = new URLSearchParams(location.search).get('torchtest') ?? 'v0';
-  const torchTestLights = Array.from({ length: torchTest === 'v8' ? 8 : torchTest === 'v1' || torchTest === 'v2' ? 1 : 0 }, () => new THREE.PointLight(0xffa24a, 0, 14, 2));
-  if (torchTestLights.length) scene.add(...torchTestLights);
-  setSunLight(sunLight, torchTest === 'v2' ? torchTestLights : []);
+  // the torch the player carries. It is made here, dark, before any material: every lit shader counts it from the
+  // start, so lighting it compiles nothing. The plants and rocks see it too (measured: one light costs them little)
+  const torchLight = new THREE.PointLight(0xffa24a, 0, TORCH_LIGHT.range, 2);
+  torchLight.name = 'torch-light';
+  scene.add(torchLight);
+  setSunLight(sunLight, [torchLight]);
 
   const tod = new TimeOfDay(sunLight);
   ctx.tod = tod;
@@ -215,7 +216,7 @@ async function boot() {
 
   engine.setupPost();
   const hud = new Hud(params.hud);
-  const game = new Game({ scene, camera, hf, colliders, player, input, audio, tod, sky, lighthouse, hudVisible: () => hud.visible, sea: (x, z) => ocean.surfaceAt(x, z, RAFT_PROBE), boats: village.boats, exposure: () => grade.exposure.value as number, rig });
+  const game = new Game({ scene, camera, hf, colliders, player, input, audio, tod, sky, lighthouse, hudVisible: () => hud.visible, sea: (x, z) => ocean.surfaceAt(x, z, RAFT_PROBE), boats: village.boats, exposure: () => grade.exposure.value as number, rig, torchLight });
   if (!params.test) engine.addUpdater(adaptiveScale(engine));
   ctx.game = game;
   const dbg = new DebugOverlay({

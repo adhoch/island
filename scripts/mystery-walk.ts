@@ -319,20 +319,10 @@ async function playStory(difficulty: 'easy' | 'hard') {
   let state = await game();
   if (state.step !== 1) throw new Error('the bottle was not picked up');
 
-  // S7 (live): the page in the bag and the helper differ by difficulty
+  // S7 (live): the page in the bag and the compass differ by difficulty (the Find arrow: S36)
   {
     await placeAt(596, 34, 0);
     await wait(400);
-    const p = await player();
-    const far = await page.evaluate(() => {
-      const helper = document.querySelector<HTMLElement>('#hunt .helper');
-      return helper && helper.style.display !== 'none' ? helper.querySelector('span')?.textContent ?? '' : '';
-    });
-    const toStone = Math.hypot(state.places.stone1.x - p.pos[0], state.places.stone1.z - p.pos[2]);
-    const reach = (h: { x: number; y: number; z: number }) => Math.hypot(h.x - p.pos[0], h.z - p.pos[2], (h.y - p.pos[1]) * 0.5);
-    const nearest = [...state.hidden].sort((m, n) => reach(m) - reach(n))[0];
-    const toItem = Math.hypot(nearest.x - p.pos[0], nearest.z - p.pos[2]);
-    const helperMetres = Number(far.replace(/[^0-9.]/g, ''));
     await openBag();
     const pageText = await page.evaluate(() => document.querySelector('#hunt .entry p')?.textContent ?? '');
     const hasClue = await page.evaluate(() => !!document.querySelector('#hunt .entry .clue svg'));
@@ -343,15 +333,13 @@ async function playStory(difficulty: 'easy' | 'hard') {
     if (pageText !== story.entryText(0, difficulty)) problems.push(`the log page reads "${pageText.slice(0, 60)}..."`);
     if (difficulty === 'easy') {
       if (!hasClue) problems.push('no picture clue on the Easy page');
-      if (Math.abs(helperMetres - toStone) > 2) problems.push(`the helper shows ${far}, the next story place is ${toStone.toFixed(0)} m away`);
       if (degrees) problems.push('the Easy compass shows degrees');
     } else {
       if (hasClue) problems.push('a picture clue on the Hard page');
-      if (Math.abs(helperMetres - toItem) > 2 || Math.abs(toItem - toStone) <= 2) problems.push(`the helper shows ${far}; nearest hidden item ${toItem.toFixed(0)} m, story place ${toStone.toFixed(0)} m`);
       if (!/^\d+°$/.test(degrees)) problems.push(`the Hard compass shows "${degrees}", not degrees`);
     }
     if (problems.length) for (const problem of problems) fail('S7', `${difficulty}: ${problem}`);
-    else pass('S7', `${difficulty}: page text matches, ${difficulty === 'easy' ? `picture clue shown, helper leads to the story (${far})` : `no picture clue, helper leads to the nearest item not the story (${far}), compass in degrees (${degrees})`}`);
+    else pass('S7', `${difficulty}: page text matches, ${difficulty === 'easy' ? 'picture clue shown, compass without degrees' : `no picture clue, compass in degrees (${degrees})`}`);
   }
 
   // ---- step 2: the first marker stone
@@ -578,7 +566,7 @@ async function checkMotion() {
 
 interface RaftState { x: number; y: number; z: number; heading: number; speed: number }
 interface VoyageState extends GameState {
-  sailing: boolean; raft: RaftState | null; raftAt: [number, number, number] | null; marks: string[]; scoped: boolean; glow: boolean; equipped: string | null;
+  sailing: boolean; raft: RaftState | null; raftAt: [number, number, number] | null; marks: string[]; scoped: boolean; torch: number; equipped: string | null;
   moorings: Record<string, { x: number; y: number; z: number }>; markPlaces: Record<string, { x: number; y: number; z: number }>; captainChest: { x: number; y: number; z: number };
 }
 const voyageState = () => ev<VoyageState>('return game.state()');
@@ -768,6 +756,518 @@ async function sailBetween(name: string, to: Mooring, quiet: Quiet, note: (name:
 }
 
 /** the raft and tools section */
+// ---- the Find pulse in the running game (S36 to S41)
+
+interface PulseSeen { needle: boolean; marker: boolean; angle: number; metres: string; ready: string; charge: number; phase: string }
+/** what the Find control shows now: the arrow (shown only if it and everything it sits in is displayed), the marker, and the control's state */
+const pulseSeen = () => page.evaluate(() => {
+  const helper = document.querySelector<HTMLElement>('#hunt .helper'), marker = document.querySelector<HTMLElement>('#hunt .pulse');
+  // (no helper function in here: the script runner would wrap it in a name the page does not have)
+  const displayed = [helper, marker].map((node) => {
+    for (let n: HTMLElement | null = node; n; n = n.parentElement) if (getComputedStyle(n).display === 'none') return false;
+    return !!node;
+  });
+  const turn = /rotate\(([-0-9.e]+)rad\)/.exec(helper?.querySelector<HTMLElement>('i')?.style.transform ?? '');
+  const game = (window as unknown as { __island: { ctx: { game: { state: () => { pulse: { phase: string } } } } } }).__island.ctx.game;
+  return {
+    needle: displayed[0], marker: displayed[1], angle: turn ? Number(turn[1]) : NaN, metres: helper?.querySelector('span')?.textContent ?? '',
+    ready: marker?.dataset.ready ?? '', charge: Number(marker?.dataset.charge ?? NaN), phase: game.state().pulse.phase,
+  } as PulseSeen;
+});
+/** the true direction (radians clockwise from straight ahead) and map distance from the player to a point */
+const trueLead = (to: { x: number; z: number }) => ev<{ angle: number; metres: number }>(`
+  const p = ctx.player.obj.pos, f = ctx.engine.camera.getWorldDirection(p.clone());
+  const dx = ${to.x} - p.x, dz = ${to.z} - p.z;
+  return { angle: Math.atan2(dx * -f.z + dz * f.x, dx * f.x + dz * f.z), metres: Math.hypot(dx, dz) };`);
+const FPS = 30;
+/** press a key in fixed-step time: the press is read by the next frame */
+const tap = async (code: string, frames = 1) => {
+  await page.keyboard.press(code);
+  await stepGame(frames);
+};
+/** step one frame at a time until `done`, at most `seconds`; returns the seconds stepped, or -1 */
+async function stepUntil(done: (seen: PulseSeen) => boolean, seconds: number) {
+  for (let frame = 1; frame <= seconds * FPS; frame++) {
+    await stepGame(1);
+    if (done(await pulseSeen())) return frame / FPS;
+  }
+  return -1;
+}
+/** how far the arrow is from the truth: degrees, and metres ("Here!" is shown under 4 m) */
+async function leadError(to: { x: number; z: number }) {
+  const seen = await pulseSeen(), truth = await trueLead(to);
+  const turn = Math.abs(((seen.angle - truth.angle + Math.PI * 3) % (Math.PI * 2)) - Math.PI) * (180 / Math.PI);
+  const metres = seen.metres === 'Here!' ? (truth.metres < 4 ? 0 : 99) : Math.abs(Number(seen.metres.replace(/[^0-9.]/g, '')) - truth.metres);
+  return { shown: seen.needle, degrees: turn, metres, text: seen.metres, truth: truth.metres };
+}
+
+async function checkPulse(difficulty: 'easy' | 'hard') {
+  const { freshSave } = await import('../src/game/Save');
+  const rules = await import('../src/game/rules');
+  const story = await import('../src/game/story');
+  const { ITEMS } = await import('../src/game/items');
+  const { RECHARGE_SECONDS, SHOW_SECONDS } = await import('../src/game/pulse');
+  const length = RECHARGE_SECONDS[difficulty];
+  const everything = ITEMS.map((item) => item.id);
+  // the story waiting at the first marker stone, everything still hidden
+  const waiting = { ...rules.actStep({ ...freshSave(), seed: 1, difficulty }, 'bottle', { night: 0, facing: 0, pick: 0 }).save, equipped: null };
+  if (waiting.step !== 1) throw new Error('the rules could not take the bottle');
+  const mapOf = (h: { x: number; z: number }, p: { x: number; z: number }) => Math.hypot(h.x - p.x, h.z - p.z);
+  /** the pulse's true target from where the player stands: the nearer on the map of the story place and the hidden things */
+  const targetNow = async () => {
+    const state = await game(), p = await player();
+    const here = { x: p.pos[0], z: p.pos[2] };
+    const candidates = state.hidden.map((h) => ({ kind: `the hidden ${h.id}`, x: h.x, z: h.z }));
+    const place = state.next ? state.places[story.STEPS[state.step].place ?? ''] : undefined;
+    if (place) candidates.push({ kind: `the story place ${state.next}`, x: place.x, z: place.z });
+    return candidates.sort((m, n) => mapOf(m, here) - mapOf(n, here))[0];
+  };
+
+  // ---- S36 and S37: timing and the arrow, the story place nearer
+  await loadSave(waiting);
+  let state = await game();
+  const stone = state.places.stone1;
+  await placeAt(stone.x + 9, stone.z, 0);
+  await manual(true);
+  await stepGame(5);
+  const s36: string[] = [], p36: string[] = [], s37: string[] = [], p37: string[] = [];
+  {
+    const target = await targetNow();
+    if (!target.kind.startsWith('the story place')) p36.push(`9 m from the stone the nearest thing is ${target.kind}`);
+    let early = false;
+    for (let i = 0; i < 5 * FPS; i += 5) {
+      await stepGame(5);
+      early ||= (await pulseSeen()).needle;
+    }
+    if (early) p36.push('the arrow showed in 5 s without a press');
+    const before = await pulseSeen();
+    if (before.ready !== '1' || before.charge !== 1 || !before.marker) p37.push(`before a press the marker reads ready ${before.ready}, charge ${before.charge}, shown ${before.marker}`);
+    const markerText = await page.evaluate(() => document.querySelector('#hunt .pulse')?.textContent ?? '');
+    if (!/^G\s*Find$/.test(markerText)) p37.push(`the marker reads "${markerText}"`);
+    await page.keyboard.press('KeyG');
+    const shownAfter = await stepUntil((seen) => seen.needle, 1);
+    const error = await leadError(target);
+    if (!(shownAfter >= 0 && shownAfter <= 0.2)) p36.push(`the arrow showed ${shownAfter} s after G`);
+    if (!(error.degrees <= 5 && error.metres <= 1)) p36.push(`the arrow is ${error.degrees.toFixed(1)} degrees and ${error.metres.toFixed(1)} m off ${target.kind}`);
+    await page.screenshot({ path: `${out}/pulse-${difficulty}.png` });
+    const during = await pulseSeen();
+    if (during.ready !== '0') p37.push(`while showing, data-ready is ${during.ready}`);
+    const hidAfter = shownAfter + (await stepUntil((seen) => !seen.needle, SHOW_SECONDS + 1));
+    if (!(Math.abs(hidAfter - SHOW_SECONDS) <= 0.3)) p36.push(`the arrow hid ${hidAfter.toFixed(2)} s after the press`);
+    // a second press while it recharges
+    await stepGame(2 * FPS);
+    await page.keyboard.press('KeyG');
+    let again = false;
+    for (let i = 0; i < 6; i++) {
+      await stepGame(1);
+      again ||= (await pulseSeen()).needle;
+    }
+    if (again) p36.push('a press while recharging showed the arrow');
+    // half way through the recharge
+    await stepGame(Math.round((length / 2 - 2) * FPS) - 6);
+    const half = await pulseSeen();
+    if (half.ready !== '0' || !(half.charge >= 0.3 && half.charge <= 0.7)) p37.push(`half way through the recharge: data-ready ${half.ready}, data-charge ${half.charge}`);
+    const readyAfter = length / 2 + (await stepUntil((seen) => seen.ready === '1', length));
+    if (!(Math.abs(readyAfter - length) <= 0.5)) p36.push(`ready ${readyAfter.toFixed(2)} s after the arrow hid, not ${length}`);
+    const after = await pulseSeen();
+    if (after.charge !== 1) p37.push(`ready again with data-charge ${after.charge}`);
+    s36.push(`(${target.kind} nearer) no arrow in 5 s unpressed; shown ${shownAfter.toFixed(2)} s after G, ${error.degrees.toFixed(1)} degrees and ${error.metres.toFixed(1)} m off the true lead ("${error.text}", truly ${error.truth.toFixed(1)} m); hidden ${hidAfter.toFixed(2)} s after the press; a second G while recharging shows nothing; ready ${readyAfter.toFixed(2)} s after hiding (${length} s on ${difficulty})`);
+    s37.push(`the marker #hunt .pulse reads "${markerText}"; data-ready 1 and data-charge 1 before a press, data-ready 0 while showing, data-ready 0 and data-charge ${half.charge} half way through the recharge, data-ready 1 and data-charge 1 after it`);
+  }
+
+  // ---- S36: a hidden thing nearer; picking it up hands the arrow to the next target; a reload mid-recharge is ready
+  {
+    await manual(false);
+    state = await game();
+    const item = [...state.hidden].sort((m, n) => mapOf(n, stone) - mapOf(m, stone))[0];
+    await placeAt(item.x + 6, item.z, 0);
+    await manual(true);
+    await stepGame(5);
+    const target = await targetNow();
+    if (!target.kind.startsWith('the hidden')) p36.push(`6 m from the ${item.id} the nearest thing is ${target.kind}`);
+    await page.keyboard.press('KeyG');
+    await stepGame(4);
+    const error = await leadError(target);
+    if (!error.shown || !(error.degrees <= 5 && error.metres <= 1)) p36.push(`the arrow (shown: ${error.shown}) is ${error.degrees.toFixed(1)} degrees and ${error.metres.toFixed(1)} m off ${target.kind}`);
+    // pick the target up while the arrow shows
+    await ev(`api.placePlayer(${item.x}, ${item.z}, 0)`);
+    await stepGame(3);
+    await tap('KeyE', 3);
+    const found = (await game()).found.length;
+    const next = await targetNow();
+    const handed = await leadError(next);
+    if (found !== 1) p36.push(`the ${item.id} was not picked up while the arrow showed`);
+    if (!handed.shown || !(handed.degrees <= 5 && handed.metres <= 1)) p36.push(`after the pick-up the arrow (shown: ${handed.shown}) is ${handed.degrees.toFixed(1)} degrees and ${handed.metres.toFixed(1)} m off ${next.kind}`);
+    // into the recharge, then a reload
+    const hid = await stepUntil((seen) => !seen.needle, SHOW_SECONDS + 1);
+    await stepGame(2 * FPS);
+    const mid = await pulseSeen();
+    await manual(false);
+    await loadSave(await page.evaluate((k) => JSON.parse(localStorage.getItem(k)!), SAVE_KEY));
+    const reloaded = await pulseSeen();
+    if (hid < 0 || mid.phase !== 'recharging' || reloaded.ready !== '1' || reloaded.phase !== 'ready') p36.push(`mid-recharge the phase was ${mid.phase}; after a reload data-ready ${reloaded.ready}, phase ${reloaded.phase}`);
+    s36.push(`(${target.kind} nearer) arrow ${error.degrees.toFixed(1)} degrees and ${error.metres.toFixed(1)} m off; picked up while showing, it turns to ${next.kind}, ${handed.degrees.toFixed(1)} degrees and ${handed.metres.toFixed(1)} m off; a reload while ${mid.phase} comes up ready`);
+  }
+
+  // ---- S36: the last thing to find is picked up while the arrow shows: it hides, and the pulse is ready at once
+  {
+    const last = everything[0];
+    await loadSave({ ...waiting, step: story.STEPS.length, found: everything.filter((id) => id !== last) });
+    state = await game();
+    const item = state.hidden[0];
+    await placeAt(item.x + 5, item.z, 0);
+    await manual(true);
+    await stepGame(5);
+    await page.keyboard.press('KeyG');
+    await stepGame(4);
+    const showing = await pulseSeen();
+    await ev(`api.placePlayer(${item.x}, ${item.z}, 0)`);
+    await stepGame(3);
+    await page.keyboard.press('KeyE');
+    const gone = await stepUntil((seen) => !seen.needle, 1);
+    const after = await pulseSeen();
+    if (state.hidden.length !== 1 || !showing.needle) p36.push(`the last-thing case did not start: ${state.hidden.length} hidden, arrow shown ${showing.needle}`);
+    if (!(gone >= 0 && gone <= 0.2) || after.ready !== '1') p36.push(`after the last pick-up the arrow hid in ${gone} s and data-ready is ${after.ready}`);
+    s36.push(`(the last thing, the ${last}, picked up while the arrow shows) the arrow hides ${gone.toFixed(2)} s after the grab and data-ready is 1 at once`);
+
+    // ---- S39: nothing left, and a step with no place: G says so and starts nothing
+    const p39: string[] = [], s39: string[] = [];
+    await stepGame(8 * FPS);
+    await tap('KeyG', 3);
+    const nothing = { said: await said(), seen: await pulseSeen() };
+    if (nothing.said !== story.MESSAGES.findNothing || nothing.seen.needle || nothing.seen.ready !== '1') p39.push(`story finished and nothing hidden: said "${nothing.said}", arrow ${nothing.seen.needle}, data-ready ${nothing.seen.ready}`);
+    s39.push(`story finished and nothing hidden: G says "${nothing.said}", no arrow, data-ready ${nothing.seen.ready}`);
+    await manual(false);
+    const mapStep = story.STEPS.findIndex((step) => step.id === 'map');
+    await loadSave({ ...waiting, step: mapStep, found: everything, made: ['tornLeft', 'tornRight'] });
+    await manual(true);
+    await stepGame(5);
+    await tap('KeyG', 3);
+    const inBag = { said: await said(), seen: await pulseSeen(), next: (await game()).next };
+    if (inBag.next !== 'map' || inBag.said !== story.MESSAGES.findInBag || inBag.seen.needle || inBag.seen.ready !== '1') p39.push(`waiting on ${inBag.next} with nothing hidden: said "${inBag.said}", arrow ${inBag.seen.needle}, data-ready ${inBag.seen.ready}`);
+    s39.push(`story waiting on the ${inBag.next} step (no place) and nothing hidden: G says "${inBag.said}", no arrow, data-ready ${inBag.seen.ready}`);
+    await manual(false);
+    if (difficulty === 'easy') {
+      if (p39.length) fail('S39', p39.join('; '));
+      else pass('S39', `(each state loaded from a prepared save) ${s39.join('; ')}`);
+    }
+  }
+  if (p36.length) fail('S36', `${difficulty}: ${p36.join('; ')}`);
+  else pass('S36', `${difficulty}, real G presses, fixed 1/${FPS} s steps: ${s36.join('; ')}`);
+  if (p37.length) fail('S37', `${difficulty}: ${p37.join('; ')}`);
+  else pass('S37', `${difficulty}, on the keyboard: ${s37.join('; ')}`);
+  if (difficulty === 'hard') return;
+
+  // ---- S38: no arrow and no marker with the bag open, in photo mode, or with the HUD off
+  {
+    const problems: string[] = [];
+    await loadSave(waiting);
+    await manual(true);
+    await stepGame(5);
+    // G with the bag open starts nothing
+    await tap('KeyJ', 3);
+    await tap('KeyG', 6);
+    const inBag = await pulseSeen();
+    await tap('KeyJ', 3);
+    const closed = await pulseSeen();
+    if (inBag.needle || inBag.marker || closed.phase !== 'ready' || closed.needle) problems.push(`bag open: arrow ${inBag.needle}, marker ${inBag.marker}; after closing the phase is ${closed.phase}`);
+    // a showing that the bag interrupts: hidden while the bag is open, back when it closes, over 4 s after the press
+    await page.keyboard.press('KeyG');
+    await stepGame(FPS);
+    const first = await pulseSeen();
+    await tap('KeyJ', FPS - 1);
+    const covered = await pulseSeen();
+    await page.keyboard.press('KeyJ');
+    await stepGame(3);
+    const back = await pulseSeen();
+    const hid = 2 + 3 / FPS + (await stepUntil((seen) => !seen.needle, 3));
+    if (!first.needle || covered.needle || covered.marker || !back.needle) problems.push(`interrupted showing: arrow ${first.needle} before the bag, ${covered.needle} (marker ${covered.marker}) with it open, ${back.needle} after`);
+    if (!(Math.abs(hid - 4) <= 0.3)) problems.push(`the interrupted showing ended ${hid.toFixed(2)} s after the press`);
+    await manual(false);
+    await wait((RECHARGE_SECONDS.easy + 1) * 1000);
+    // photo mode and the HUD off, each with a press of G inside
+    const hiddenIn: string[] = [];
+    for (const mode of ['photo mode', 'the HUD hidden'] as const) {
+      if (mode === 'photo mode') await key('KeyP');
+      else await ev('api.hud(false)');
+      await wait(250);
+      await key('KeyG');
+      const seen = await pulseSeen();
+      if (seen.needle || seen.marker || seen.phase !== 'ready') problems.push(`${mode}: arrow ${seen.needle}, marker ${seen.marker}, phase ${seen.phase} after G`);
+      hiddenIn.push(mode);
+      if (mode === 'photo mode') await key('KeyP');
+      else await ev('api.hud(true)');
+      await wait(250);
+    }
+    const restored = await pulseSeen();
+    if (!restored.marker) problems.push('the marker did not come back');
+    await boot('tod=noon&hud=0');
+    await wait(500);
+    await key('KeyG');
+    const hudOff = await pulseSeen();
+    if (hudOff.needle || hudOff.marker || hudOff.phase !== 'ready') problems.push(`a hud=0 load: arrow ${hudOff.needle}, marker ${hudOff.marker}, phase ${hudOff.phase} after G`);
+    if (problems.length) fail('S38', problems.join('; '));
+    else pass('S38', `no arrow and no .pulse marker with the bag open (and G there starts nothing), in ${hiddenIn.join(', with ')}, or on a hud=0 load (G starts nothing in any of them); a showing interrupted by the bag 1 s in and for 1 s is hidden meanwhile, shows again, and ends ${hid.toFixed(2)} s after the press (4 s, within 0.3)`);
+  }
+
+  // ---- S40: the bag's words, and an old save with the helper switched off
+  {
+    const problems: string[] = [];
+    await loadSave({ ...waiting, finder: false });
+    await openBag();
+    const bag = await page.evaluate(() => document.querySelector('#hunt .page')?.textContent ?? '');
+    await closeBag();
+    const beeps = /Beeps near hidden things: (on|off)/.exec(bag)?.[1];
+    if (beeps !== 'off') problems.push(`the switch reads "${beeps ?? 'nothing'}"`);
+    if (/helper arrow|arrow points/i.test(bag)) problems.push('the bag still says an arrow points the way');
+    await manual(true);
+    await stepGame(5);
+    await tap('KeyG', 4);
+    const seen = await pulseSeen();
+    await manual(false);
+    if (!seen.needle) problems.push('with finder false the pulse shows no arrow');
+    if (problems.length) fail('S40', problems.join('; '));
+    else pass('S40', `a save with finder false loads with the switch reading "Beeps near hidden things: ${beeps}"; the bag's words promise no standing arrow; G still shows the arrow ("${seen.metres}")`);
+  }
+
+  // ---- S37: on a touch screen the Find button carries the state
+  {
+    const problems: string[] = [];
+    await loadSave(waiting);
+    await page.evaluate(() => {
+      const canvas = document.querySelector('canvas')!;
+      for (const type of ['pointerdown', 'pointerup']) canvas.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: 7, clientX: window.innerWidth * 0.8, clientY: window.innerHeight * 0.3, bubbles: true }));
+    });
+    await manual(true);
+    await stepGame(5);
+    const button = () => page.evaluate(() => {
+      const find = document.querySelector<HTMLElement>('#touch button[data-code="KeyG"]'), marker = document.querySelector<HTMLElement>('#hunt .pulse');
+      return { label: find?.textContent ?? '', ready: find?.dataset.ready ?? '', charge: Number(find?.dataset.charge ?? NaN), markerReady: marker?.dataset.ready ?? '', markerCharge: Number(marker?.dataset.charge ?? NaN) };
+    });
+    const before = await button();
+    await page.evaluate(() => {
+      const find = document.querySelector('#touch button[data-code="KeyG"]')!;
+      for (const type of ['pointerdown', 'pointerup']) find.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: 8, bubbles: true }));
+    });
+    await stepGame(4);
+    const arrow = (await pulseSeen()).needle;
+    await stepGame(Math.round((SHOW_SECONDS + RECHARGE_SECONDS.easy / 2) * FPS));
+    const half = await button();
+    await stepGame(Math.round((RECHARGE_SECONDS.easy / 2 + 0.5) * FPS));
+    const after = await button();
+    await manual(false);
+    if (before.label !== 'Find' || before.ready !== '1' || before.charge !== 1) problems.push(`before a tap the button reads "${before.label}", data-ready ${before.ready}, data-charge ${before.charge}`);
+    if (!arrow) problems.push('a tap on Find showed no arrow');
+    if (half.ready !== '0' || !(half.charge >= 0.3 && half.charge <= 0.7) || half.markerReady !== half.ready || half.markerCharge !== half.charge) problems.push(`half way: button data-ready ${half.ready}, data-charge ${half.charge}; marker ${half.markerReady}, ${half.markerCharge}`);
+    if (after.ready !== '1' || after.charge !== 1 || after.markerReady !== '1') problems.push(`after the recharge: data-ready ${after.ready}, data-charge ${after.charge}`);
+    if (problems.length) fail('S37', problems.join('; '));
+    else pass('S37', `after a first touch, #touch button[data-code="KeyG"] is labelled "${before.label}"; a tap on it shows the arrow; the button and the marker both read data-ready ${before.ready} and data-charge ${before.charge} when ready, ${half.ready} and ${half.charge} half way through the recharge, ${after.ready} and ${after.charge} after it`);
+  }
+}
+
+/** S41: the lights never change, and neither the torch nor the pulse nor nightfall compiles anything */
+async function checkLights() {
+  const save = await voyageSave();
+  await loadSave({ ...save, made: [...new Set([...save.made, 'torch'])] }, 'tod=noon');
+  const sceneLights = () => ev<string[]>('const ids = []; ctx.engine.scene.traverse((o) => { if (o.isLight) ids.push(o.uuid); }); return ids.sort();');
+  const lights = await sceneLights();
+  const problems: string[] = [], log: string[] = [];
+  const measured = async (name: string, action: () => Promise<unknown>) => {
+    await settled();
+    const before = await pipelines();
+    await action();
+    await wait(800);
+    const after = await pipelines();
+    if (after !== before) problems.push(`${name} compiled ${after - before} pipelines`);
+    if ((await sceneLights()).join() !== lights.join()) problems.push(`${name} changed the lights`);
+    log.push(`${name} ${before}>${after}`);
+  };
+  await placeAt(600, 40, 1.2);
+  await holdThing('torch');
+  await measured('day turning to night with the torch held', async () => {
+    for (let hour = 16; hour <= 22; hour += 0.25) {
+      await ev(`api.setTime(${hour})`);
+      await wait(120);
+    }
+  });
+  const lit = (await voyageState()).torch;
+  await measured('putting the torch away at night', () => holdThing(null));
+  await measured('holding the torch at night', () => holdThing('torch'));
+  await measured('the Find pulse', async () => {
+    await key('KeyG');
+    await wait(600);
+  });
+  const arrow = (await pulseSeen()).needle;
+  if (!(lit > 0)) problems.push(`the torch was not lit at 22:00 (intensity ${lit})`);
+  if (!arrow) problems.push('the pulse showed no arrow');
+  if (problems.length) fail('S41', problems.join('; '));
+  else pass('S41', `the same ${lights.length} light uuids from ready to the end; pipelines before>after: ${log.join('; ')}`);
+}
+
+// ---- S43: the torch's light, measured (the wide light: the ground, the sea, the buildings, the player, and the plants and rocks)
+async function checkTorch(quiet: Quiet, record: Record<string, unknown>) {
+  const sharp = (await import('sharp')).default;
+  const WHITE = 250;
+  /** a screenshot after 2 s settled: the mean luminance of a patch of it, and the share of the whole frame that is white */
+  const look = async (file: string, box: { left: number; top: number; width: number; height: number }, problems: string[]) => {
+    await wait(2000);
+    if ((await shownOnScreen('#hunt .banner.on')) || (await said())) problems.push(`a message is on screen in ${file}`);
+    await page.screenshot({ path: `${out}/${file}` });
+    const patch = await sharp(`${out}/${file}`).extract(box).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    let sum = 0;
+    for (let i = 0; i < patch.data.length; i += patch.info.channels) sum += 0.2126 * patch.data[i] + 0.7152 * patch.data[i + 1] + 0.0722 * patch.data[i + 2];
+    const whole = await sharp(`${out}/${file}`).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    let white = 0;
+    for (let i = 0; i < whole.data.length; i += whole.info.channels) if (whole.data[i] >= WHITE && whole.data[i + 1] >= WHITE && whole.data[i + 2] >= WHITE) white++;
+    return { luminance: sum / (patch.data.length / patch.info.channels), white: (white / (whole.data.length / whole.info.channels)) * 100 };
+  };
+  const torch = async () => (await voyageState()).torch;
+  /** how far the light is from the flame of the torch in the hand */
+  const fromFlame = () => ev<number>('const held = game.held; held.updateWorldMatrix(true, false); return held.localToWorld(held.position.clone().set(0, 0.66, 0)).distanceTo(game.d.torchLight.position);');
+  const FEET = { left: 400, top: 470, width: 480, height: 200 };
+
+  // (a) on the open beach, at 22:00 and at the night hour whose exposure is highest
+  const aProblems: string[] = [];
+  await holdThing(null);
+  await ev(`api.setTime(22)`);
+  await placeAt(600, 40, 1.2);
+  // (no banner or message may lie over the patch)
+  await wait(6500);
+  let highest = { hour: 22, exposure: 0 };
+  for (let hour = 20; hour <= 28; hour += 0.5) {
+    const exposure = await ev<number>(`api.setTime(${hour % 24}); return ctx.tod.exposureTarget;`);
+    if (exposure > highest.exposure) highest = { hour: hour % 24, exposure };
+  }
+  const beach: string[] = [];
+  let first = true;
+  for (const hour of highest.hour === 22 ? [22] : [22, highest.hour]) {
+    await ev(`api.setTime(${hour})`);
+    await holdThing(null);
+    await wait(4000);
+    if (first) await quiet('the torch, coming on', () => holdThing('torch'));
+    else await holdThing('torch');
+    const lit = await look(`torch-beach-${hour}.png`, FEET, aProblems);
+    const intensity = await torch(), off = await fromFlame();
+    await holdThing(null);
+    const dark = await look(`torch-beach-${hour}-without.png`, FEET, aProblems);
+    const ratio = lit.luminance / dark.luminance;
+    if (!(intensity > 0)) aProblems.push(`at ${hour}:00 the light's intensity is ${intensity}`);
+    if (!(off <= 0.4)) aProblems.push(`at ${hour}:00 the light is ${off.toFixed(2)} m from the flame`);
+    if (!(ratio >= 1.3 && ratio <= 4)) aProblems.push(`at ${hour}:00 patch luminance ${lit.luminance.toFixed(1)} with the torch, ${dark.luminance.toFixed(1)} without: ratio ${ratio.toFixed(2)} is outside 1.3 to 4`);
+    beach.push(`at ${hour}:00 intensity ${intensity.toFixed(3)}, ${off.toFixed(2)} m from the flame, patch luminance ${lit.luminance.toFixed(1)} with the torch and ${dark.luminance.toFixed(1)} without, ratio ${ratio.toFixed(2)}`);
+    if (first) record.torch = { lit: lit.luminance, dark: dark.luminance, ratio };
+    first = false;
+  }
+  if (aProblems.length) fail('S43a', aProblems.join('; '));
+  else pass('S43a', `standing at (600, 40) on the open beach, clear, 2 s settled, 480x200 px patch at the feet (allowed ratio 1.3 to 4, light within 0.4 m of the flame): ${beach.join('; ')}; the night hour of highest exposure, sampled each half hour from 20:00 to 04:00, is ${highest.hour}:00 (${highest.exposure.toFixed(1)})`);
+
+  // (b) three metres from a village wall, the world's clock stopped so the lamps' flicker is the same in both pictures
+  {
+    const problems: string[] = [];
+    await ev(`api.setTime(22)`);
+    await placeAt(WALL.x, WALL.z, WALL.yaw);
+    await ev(`ctx.cameraRig.pitch = ${WALL.pitch}`);
+    await wait(1500);
+    await ev('ctx.engine.frozenTime = ctx.engine.time');
+    await holdThing('torch');
+    const lit = await look('torch-village-wall.png', WALL.box, problems);
+    await holdThing(null);
+    const dark = await look('torch-village-wall-without.png', WALL.box, problems);
+    await ev('ctx.engine.frozenTime = null');
+    const ratio = lit.luminance / dark.luminance;
+    if (!(ratio >= 1.15)) problems.push(`wall patch luminance ${lit.luminance.toFixed(1)} with the torch, ${dark.luminance.toFixed(1)} without: ratio ${ratio.toFixed(2)} is under 1.15`);
+    if (problems.length) fail('S43b', problems.join('; '));
+    else pass('S43b', `standing at (${WALL.x}, ${WALL.z}), ${WALL.metres} m from the wall of the hut at (-463, 297), 22:00, the world's clock stopped: wall patch luminance ${lit.luminance.toFixed(1)} with the torch, ${dark.luminance.toFixed(1)} without, ratio ${ratio.toFixed(2)} (at least 1.15)`);
+  }
+
+  // (c) no white-out where the exposure is opened up: under the jungle canopy, and in the lighthouse watch room
+  {
+    const problems: string[] = [];
+    const whites: string[] = [];
+    const state = await voyageState();
+    for (const place of [{ name: 'under the jungle canopy', file: 'torch-jungle.png', x: 365, z: 18, yaw: -2.6 }, { name: 'in the lighthouse watch room', file: 'torch-watch-room.png', x: state.places.logStand.x, z: state.places.logStand.z, yaw: 0 }]) {
+      await placeAt(place.x, place.z, place.yaw);
+      await holdThing('torch');
+      // (the eye takes a few seconds to open up under the trees)
+      await wait(4000);
+      const seen = await look(place.file, FEET, problems);
+      if (!((await torch()) > 0)) problems.push(`${place.name} the torch is not lit`);
+      if (!(seen.white <= 2)) problems.push(`${place.name} ${seen.white.toFixed(2)}% of the frame is white`);
+      whites.push(`${place.name} ${seen.white.toFixed(2)}%`);
+    }
+    if (problems.length) fail('S43c', problems.join('; '));
+    else pass('S43c', `torch held at 22:00, share of the frame with all three channels at ${WHITE} or more (allowed 2%): ${whites.join(', ')}`);
+  }
+
+  // (d) when it is lit and when it is not
+  {
+    const problems: string[] = [];
+    await holdThing('torch');
+    // swimming, at night
+    await placeAt(700, 110, 0);
+    await wait(1500);
+    const swim = { state: (await player()).state, torch: await torch() };
+    if (swim.state !== 'swim' || swim.torch !== 0) problems.push(`swimming: state ${swim.state}, intensity ${swim.torch}`);
+    // sailing, at night
+    await manual(true);
+    await ev('window.__voyage.put(700, 110, 1.57)');
+    await stepGame(10);
+    const sail = { sailing: (await voyageState()).sailing, torch: await torch() };
+    await ev('window.__voyage.put(650, 34, 1.57)');
+    await key('KeyE');
+    await stepGame(10);
+    await manual(false);
+    if (!sail.sailing || !(sail.torch > 0)) problems.push(`sailing: sailing ${sail.sailing}, intensity ${sail.torch}`);
+    if ((await voyageState()).sailing) problems.push('could not step off at the beach berth after the sailing case');
+    // swapped for the spyglass, lowered and raised
+    await placeAt(600, 40, 1.2);
+    await wait(600);
+    const held = await torch();
+    await holdThing('spyglass');
+    await wait(300);
+    const lowered = await torch();
+    await key('KeyR');
+    await wait(600);
+    const raised = { scoped: (await voyageState()).scoped, torch: await torch() };
+    await key('KeyR');
+    await wait(400);
+    if (!(held > 0) || lowered !== 0 || !raised.scoped || raised.torch !== 0) problems.push(`on the beach intensity ${held} with the torch, ${lowered} with the spyglass lowered, ${raised.torch} with it raised (raised: ${raised.scoped})`);
+    // dusk: it comes up with the night
+    await holdThing('torch');
+    const dusk: { night: number; torch: number; shown: number }[] = [];
+    for (const wanted of [0.3, 0.9]) {
+      let best = { hour: 18, night: -1 };
+      for (let hour = 17; hour <= 21; hour += 0.02) {
+        const night = await ev<number>(`api.setTime(${hour}); return ctx.tod.night;`);
+        if (Math.abs(night - wanted) < Math.abs(best.night - wanted)) best = { hour, night };
+      }
+      await ev(`api.setTime(${best.hour})`);
+      await wait(1500);
+      // (the light is held steady against the camera's exposure, which is lower at dusk: what counts is what it shows)
+      const now = { night: best.night, torch: await torch(), exposure: await ev<number>('return game.d.exposure()') };
+      dusk.push({ night: now.night, torch: now.torch, shown: now.torch * now.exposure });
+    }
+    if (!(dusk[1].torch > dusk[0].torch) || !(dusk[1].shown > dusk[0].shown)) problems.push(`at night level ${dusk[0].night.toFixed(2)} intensity ${dusk[0].torch.toFixed(4)}, at ${dusk[1].night.toFixed(2)} ${dusk[1].torch.toFixed(4)}: not greater later`);
+    // by day
+    await ev(`api.setTime(12)`);
+    await wait(600);
+    const day = await torch();
+    if (day !== 0) problems.push(`by day: intensity ${day}`);
+    if (problems.length) fail('S43d', problems.join('; '));
+    else pass('S43d', `intensity with the torch held: 0 at noon; 0 while swimming at night; ${sail.torch.toFixed(3)} while sailing at night; on the beach at 22:00 ${held.toFixed(3)}, then 0 after swapping it for the spyglass, lowered and raised; at night level ${dusk[0].night.toFixed(2)} ${dusk[0].torch.toFixed(4)} and at ${dusk[1].night.toFixed(2)} ${dusk[1].torch.toFixed(4)} (greater)`);
+  }
+
+  // (e) the ground disc is gone
+  {
+    const discs = await ev<number>(`let n = 0; ctx.engine.scene.traverse((o) => { if (o.name === 'torch-glow') n++; }); return n;`);
+    if (discs) fail('S43e', `${discs} torch-glow objects in the scene`);
+    else pass('S43e', 'no object named torch-glow in the scene: the light does the disc\'s job');
+  }
+}
+
+/** S43b: where to stand to face a hut wall from three metres, how far up to look, and the patch of the picture that is wall */
+const WALL = { x: -463, z: 291.6, yaw: Math.PI, pitch: 0.1, metres: 3, box: { left: 440, top: 60, width: 320, height: 200 } };
+
 async function raftAndTools() {
   const { MOORINGS, MARKS, RAFT_SPEED, SCOPE_FOV } = await import('../src/game/voyage');
   const record: Record<string, unknown> = {};
@@ -1207,65 +1707,8 @@ async function raftAndTools() {
     else pass('S25', `recorded count ${state.marks.length} of 5 by the real controls (${state.marks.join(', ')}) — ${lines.join('; ')}`);
   }
 
-  // ---- S26: the torch glow, measured
-  {
-    const sharp = (await import('sharp')).default;
-    const problems: string[] = [];
-    await holdThing(null);
-    await ev(`api.setTime(22)`);
-    await placeAt(600, 40, 1.2);
-    // (no banner or message may lie over the patch)
-    await wait(6500);
-    await quiet('the glow, coming on', () => holdThing('torch'));
-    const patch = async (file: string) => {
-      await wait(2000);
-      if ((await shownOnScreen('#hunt .banner.on')) || (await said())) problems.push(`a message is on screen in ${file}`);
-      await page.screenshot({ path: `${out}/${file}` });
-      const { data, info } = await sharp(`${out}/${file}`).extract({ left: 400, top: 470, width: 480, height: 200 }).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-      let sum = 0;
-      for (let i = 0; i < data.length; i += info.channels) sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
-      return sum / (data.length / info.channels);
-    };
-    const lit = await patch('glow-torch.png');
-    const glowOn = (await voyageState()).glow;
-    await holdThing(null);
-    const dark = await patch('glow-no-torch.png');
-    const glowSwapped = (await voyageState()).glow;
-    const ratio = lit / dark;
-    if (!glowOn) problems.push('the glow is off at night with the torch held on the beach');
-    if (glowSwapped) problems.push('the glow stayed on with the torch put away');
-    if (!(ratio >= 1.3 && ratio <= 4)) problems.push(`patch luminance ${lit.toFixed(1)} with the torch, ${dark.toFixed(1)} without: ratio ${ratio.toFixed(2)} is outside 1.3 to 4`);
-    await holdThing('torch');
-    const parked = () => ev<number>('return game.glow.mesh.position.y');
-    // swimming, at night
-    await placeAt(700, 110, 0);
-    await wait(1500);
-    const swim = { state: (await player()).state, glow: (await voyageState()).glow, y: await parked() };
-    if (swim.state !== 'swim' || swim.glow || swim.y > -100) problems.push(`swimming: state ${swim.state}, glow ${swim.glow}, disc at y ${swim.y.toFixed(0)}`);
-    // sailing, at night
-    await manual(true);
-    await ev('window.__voyage.put(700, 110, 1.57)');
-    await stepGame(10);
-    const sail = { glow: (await voyageState()).glow, y: await parked() };
-    await ev('window.__voyage.put(650, 34, 1.57)');
-    await key('KeyE');
-    await stepGame(10);
-    await manual(false);
-    if (sail.glow || sail.y > -100) problems.push(`sailing: glow ${sail.glow}, disc at y ${sail.y.toFixed(0)}`);
-    if ((await voyageState()).sailing) problems.push('could not step off at the beach berth after the sailing case');
-    // by day
-    await ev(`api.setTime(12)`);
-    await placeAt(600, 40, 1.2);
-    await wait(600);
-    const day = { glow: (await voyageState()).glow, y: await parked() };
-    if (day.glow || day.y > -100) problems.push(`by day: glow ${day.glow}, disc at y ${day.y.toFixed(0)}`);
-    record.glow = { lit, dark, ratio };
-    if (problems.length) fail('S26', problems.join('; '));
-    else {
-      pass('S26', `standing at (600, 40) facing 1.2 rad on the open beach, clock frozen at 22:00, clear, 2 s settled: mean luminance of the 480x200 px patch at the feet ${lit.toFixed(1)} with the torch held, ${dark.toFixed(1)} with it put away, ratio ${ratio.toFixed(2)} (allowed 1.3 to 4)`);
-      pass('S26', `the glow is hidden (state().glow false, the disc parked at y ${day.y.toFixed(0)}) by day with the torch held, while swimming at night (y ${swim.y.toFixed(0)}), while sailing at night (y ${sail.y.toFixed(0)}), and after the torch is swapped out of the hand`);
-    }
-  }
+  // ---- S43: the torch's light
+  await checkTorch(quiet, record);
 
   // ---- S23h: a rest leaves the raft where it is
   {
@@ -1375,7 +1818,7 @@ async function raftAndTools() {
 
   // ---- S28
   await sameLights();
-  for (const kind of ['boarding', 'sailing', 'stepping off', 'bringing the raft', 'the scope', 'the glow', 'recording a mark', 'the chest']) {
+  for (const kind of ['boarding', 'sailing', 'stepping off', 'bringing the raft', 'the scope', 'the torch', 'recording a mark', 'the chest']) {
     const measured = actions.filter((entry) => entry.name.startsWith(kind));
     const text = measured.map((entry) => `${entry.name} ${entry.before}>${entry.after}`).join('; ');
     if (!measured.length) fail('S28', `(${kind}) was never measured`);
@@ -1393,6 +1836,16 @@ try {
     await boot('tod=noon');
     await raftAndTools();
     writeFileSync(`${out}/measurements-raft.json`, JSON.stringify(measurements, null, 2));
+  } else if (a.get('only', '') === 'pulse') {
+    await boot('tod=noon');
+    await checkPulse('hard');
+    await checkPulse('easy');
+    await checkLights();
+  } else if (a.get('only', '') === 'torch') {
+    await boot('tod=noon');
+    const save = await voyageSave();
+    await loadSave({ ...save, made: [...new Set([...save.made, 'torch', 'spyglass'])] });
+    await checkTorch(async (_name, action) => { await action(); }, {});
   } else if (a.has('record-motion') || a.get('only', '') === 'motion') {
     await checkMotion();
   } else if (a.has('smoke')) {
@@ -1409,6 +1862,9 @@ try {
     await playStory('hard');
     await checkMotion();
     await raftAndTools();
+    await checkPulse('hard');
+    await checkPulse('easy');
+    await checkLights();
     if (!pipelineProblems) pass('S12', `same lights before and after; no scenery step compiled a pipeline (before>after: ${pipelineLog.join('; ')})`);
     // S15, second half: a load with the HUD off never shows the compass
     await boot('tod=noon&hud=0');

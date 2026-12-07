@@ -43,7 +43,7 @@ export class Hud {
     this.hint.className = 'hint';
     this.hint.textContent = matchMedia('(pointer: coarse)').matches
       ? 'Left thumb moves · push all the way to run · drag the right side to look'
-      : 'Click to look around · Arrow keys or WASD move · Shift sprint · Space jump · E pick up · J bag · P photo mode · M mute';
+      : 'Click to look around · Arrow keys or WASD move · Shift sprint · Space jump · E pick up · G find · J bag · P photo mode · M mute';
     this.badge = document.createElement('div');
     this.badge.className = 'badge';
     this.badge.textContent = 'PHOTO MODE · WASD/QE fly · Shift fast · [ ] lens · P exit';

@@ -58,6 +58,13 @@ export const SCOPE_FOV = 12;
 
 /** the torch shows things from this much night (0 day, 1 night) */
 export const NIGHT_FOR_TORCH = 0.5;
+/**
+ * The light the torch gives. `shown` is how bright it looks on screen a metre from the flame, whatever the camera's
+ * exposure (the night's exposure is many times the day's, and more again under the trees); `range` is where it has
+ * faded to nothing, in metres; `lift` is how far above the flame the light sits, clear of the hand that holds it.
+ * It comes up with the night between `fade`'s two values of the sky's night level, as the village lamps do.
+ */
+export const TORCH_LIGHT = { shown: 8, range: 16, lift: 0.3, fade: [0.25, 0.8] as [number, number] };
 
 /** half the width of the square of sea the raft may sail */
 export const SEA_LIMIT = 1000;

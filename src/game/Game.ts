@@ -15,9 +15,9 @@ import type { Player } from '../player/Player';
 import type { Input, Intent } from '../player/Input';
 import type { CameraRig } from '../player/CameraRig';
 import { Raft } from './Raft';
-import { MARKS, MOORINGS, NIGHT_FOR_TORCH, RAFT_RADIUS, RAFT_SPEED, SCOPE_FOV, type Mooring } from './voyage';
+import { PULSE_READY, nearestOnMap, pressPulse, pulseCharge, pulseRefusal, pulseWanted, stepPulse, type PulseState } from './pulse';
+import { MARKS, MOORINGS, NIGHT_FOR_TORCH, TORCH_LIGHT, RAFT_RADIUS, RAFT_SPEED, SCOPE_FOV, type Mooring } from './voyage';
 import { Scope } from './Scope';
-import { TorchGlow } from './TorchGlow';
 import type { AudioSystem } from '../audio/Audio';
 import type { TimeOfDay } from '../sky/TimeOfDay';
 import type { Sky } from '../sky/Sky';
@@ -28,10 +28,10 @@ import { Journal, type JournalEntry } from './Journal';
 import { Compass } from './Compass';
 import { Landmarks } from './Landmarks';
 import { freshSave, loadSave, storeSave, type Difficulty, type SaveData } from './Save';
-import { actStep, collectItem, combine, helperPlace, nextStep, storyDone, bringRaft, openChest, seeMark, type SeeContext } from './rules';
+import { actStep, collectItem, combine, nextStep, storyDone, bringRaft, openChest, seeMark, type SeeContext } from './rules';
 import {
   DIAL, KEY_HALVES, MESSAGES, NOTE, PLACES, REST_UNTIL, RESTS, SKERRY_BEARING, STEPS, bearingToBeamAngle, entryText, pictureClue,
-  pointBearing, type PlaceId, type StoryStep,
+  pointBearing, type PlaceId, type StoryStep, type V2,
 } from './story';
 
 /** how close (m) the player must be to pick an item up, and how far away the beeps start */
@@ -57,6 +57,8 @@ const WRONG_SETTING_HOLD = 12;
 const BOARD_FACED = 0.3;
 /** a far mark stands on something solid (a rock, the tower): this near the mark, solid things do not hide it */
 const OWN_PERCH = 8;
+/** how far up the torch its flame is, in the torch's own metres (placeholders.ts) */
+const TORCH_FLAME = 0.66;
 /** a near mark shows to a torch within this many metres */
 const NEAR_MARK = 3.5;
 /** a far mark counts once it has been within this angle of the middle of the spyglass (2.5 degrees) for this long */
@@ -79,9 +81,11 @@ export interface GameDeps {
   sea: (x: number, z: number) => number;
   /** the village's boats: the raft keeps clear of the moored ones */
   boats: readonly { x: number; z: number; rot: number; moored: boolean }[];
-  /** the camera's exposure now: the torch glow is held steady against it */
+  /** the camera's exposure now: the torch's light and the near marks' paint are held steady against it */
   exposure: () => number;
   rig: CameraRig;
+  /** the torch's light: made before the materials (main.ts), dark until the torch is held at night */
+  torchLight: THREE.PointLight;
 }
 
 interface Pickup {
@@ -113,7 +117,10 @@ export class Game {
   private compass = new Compass();
   private raft: Raft;
   private scope = new Scope();
-  private glow = new TorchGlow();
+  /** the Find pulse: ready, showing the way, or recharging. Not saved: a reload starts ready */
+  private pulse: PulseState = PULSE_READY;
+  /** the near marks' paint is showing */
+  private marksLit = false;
   /** riding the raft */
   private sailing = false;
   /** the far mark in the middle of the spyglass, and for how long */
@@ -177,7 +184,7 @@ export class Game {
     d.scene.add(this.story);
     this.beaconShaft = this.buildStory();
     this.raft = new Raft({ bed: (x, z) => d.hf.height(x, z), waterLevel: (x, z) => d.hf.waterLevel(x, z), colliders: d.colliders, boats: d.boats, sea: d.sea });
-    this.story.add(this.raft.group, this.glow.mesh);
+    this.story.add(this.raft.group);
 
     this.attachHand();
     for (const def of MADE) {
@@ -253,8 +260,16 @@ export class Game {
     if (target) this.journal.setPrompt(target.prompt, this.touch());
     else if (looking || (active && this.save.equipped === 'spyglass' && this.d.rig.canScope)) this.journal.setPrompt(looking ? 'Put the spyglass down' : 'Look through the spyglass', this.touch(), 'look');
     else this.journal.setPrompt(null, this.touch());
-    // the helper arrow: on Easy it leads to the story's next place; otherwise to the nearest hidden item
-    const lead = active && this.save.finder ? (helperPlace(this.save) && stepAt ? stepAt : near?.group.position) : undefined;
+    // the Find pulse: a press shows the way to the nearest thing to find for a few seconds, then it recharges. Its
+    // clock runs whatever is on screen; the press and the arrow need the game in front
+    if (active && input.hit('KeyG') && this.pulse.phase === 'ready') {
+      if (this.pulseLead()) this.pulse = pressPulse(this.pulse, true);
+      else this.journal.tell(MESSAGES[pulseRefusal(this.save)]);
+    }
+    const found = this.pulse.phase === 'showing' ? this.pulseLead() : null;
+    this.pulse = stepPulse(this.pulse, dt, found !== null, this.save.difficulty);
+    this.journal.setPulse(this.pulse.phase === 'ready', pulseCharge(this.pulse, this.save.difficulty), this.touch());
+    const lead = active && this.pulse.phase === 'showing' ? found : null;
     if (lead) {
       const dx = lead.x - player.pos.x, dz = lead.z - player.pos.z;
       const fx = this.fwd.x, fz = this.fwd.z;
@@ -262,6 +277,19 @@ export class Game {
     } else this.journal.setHelper(null, 0);
     if (target && input.hit('KeyE')) this.use(target, facing);
     else if (active && this.save.finder && near) this.finder(dt, nearD);
+  }
+
+  /** where the Find pulse leads from here: the nearest on the map of the waiting story place and the hidden things */
+  private pulseLead(): THREE.Vector3 | null {
+    const wanted = pulseWanted(this.save);
+    const candidates: { at: V2; point: THREE.Vector3 }[] = [];
+    for (const pickup of this.pickups) {
+      if (wanted.items.includes(pickup.def.id)) candidates.push({ at: [pickup.group.position.x, pickup.group.position.z], point: pickup.group.position });
+    }
+    const place = wanted.place ? this.stepPoints.get(wanted.place) : undefined;
+    if (place) candidates.push({ at: [place.x, place.z], point: place });
+    const { pos } = this.d.player;
+    return nearestOnMap([pos.x, pos.z], candidates)?.point ?? null;
   }
 
   /** distance for reaching: height counts for less (an item bobbing a metre up is still within reach) */
@@ -338,7 +366,11 @@ export class Game {
       raftAt: this.save.raftAt,
       marks: [...this.save.marks],
       scoped: this.d.rig.scoped,
-      glow: this.glow.lit,
+      /** the Find pulse */
+      pulse: { phase: this.pulse.phase, charge: pulseCharge(this.pulse, this.save.difficulty) },
+      /** the torch light's intensity now, and where it is */
+      torch: this.d.torchLight.intensity,
+      torchAt: at(this.d.torchLight.position),
       moorings: Object.fromEntries(MOORINGS.map((mooring) => [mooring.id, at(this.landmarks.points.get(mooring.id)!)])),
       markPlaces: Object.fromEntries(MARKS.map((mark) => [mark.id, at(this.landmarks.points.get(mark.id)!)])),
       captainChest: at(this.landmarks.points.get('captainChest')!),
@@ -353,7 +385,7 @@ export class Game {
     return `grip: { pos: [${x}, ${y}, ${z}], rot: [${rx}, ${ry}, ${rz}] }`;
   }
 
-  /** hide everything again and start the story over; the helper and the difficulty stay as they were set */
+  /** hide everything again and start the story over; the beeps' switch and the difficulty stay as they were set */
   newHunt() {
     const { finder, difficulty } = this.save;
     if (this.sailing) this.ashore(this.nearestMooring(this.raft.x, this.raft.z));
@@ -680,18 +712,23 @@ export class Game {
   }
 
   private watchMarks(dt: number) {
-    const { rig, camera, player, tod, hf } = this.d;
-    const torchLit = this.save.equipped === 'torch' && tod.night >= NIGHT_FOR_TORCH && !this.sailing && player.state === 'ground';
-    // the torch's light on the ground, and on the near marks' paint
-    const exposure = this.d.exposure();
-    if (torchLit) {
-      const onTerrain = Math.abs(player.pos.y - hf.height(player.pos.x, player.pos.z)) < 0.1;
-      this.glow.set(player.pos, onTerrain ? hf.normal(player.pos.x, player.pos.z, this.up) : this.up.set(0, 1, 0), exposure);
-      this.landmarks.lightMarks(0.5 / Math.max(exposure, 1e-3));
-    } else if (this.glow.lit) {
-      this.glow.set(null, this.up, exposure);
-      this.landmarks.lightMarks(0);
+    const { rig, camera, player, tod, torchLight } = this.d;
+    const exposure = Math.max(this.d.exposure(), 1e-3);
+    // the torch's light: at the flame while the torch is in the hand, on land or on the raft (it goes out in the
+    // water), coming up with the night
+    const torch = this.save.equipped === 'torch' && player.state !== 'swim' ? this.held : null;
+    const fade = torch ? THREE.MathUtils.smoothstep(tod.night, TORCH_LIGHT.fade[0], TORCH_LIGHT.fade[1]) : 0;
+    torchLight.intensity = (TORCH_LIGHT.shown * fade) / exposure;
+    if (torch && fade > 0) {
+      torch.updateWorldMatrix(true, false);
+      torch.localToWorld(torchLight.position.set(0, TORCH_FLAME, 0));
+      torchLight.position.y += TORCH_LIGHT.lift;
     }
+    // the near marks' paint shows by torchlight, by its own rule
+    const torchLit = this.save.equipped === 'torch' && tod.night >= NIGHT_FOR_TORCH && !this.sailing && player.state === 'ground';
+    if (torchLit) this.landmarks.lightMarks(0.5 / exposure);
+    else if (this.marksLit) this.landmarks.lightMarks(0);
+    this.marksLit = torchLit;
 
     let sighted = '';
     for (const mark of MARKS) {

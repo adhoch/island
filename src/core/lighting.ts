@@ -10,8 +10,8 @@ import { lights, type N } from './tsl';
 let sunOnly: N = null;
 
 /** call once, before the plant and rock materials are made */
-export function setSunLight(sun: THREE.DirectionalLight) {
-  sunOnly = lights([sun]);
+export function setSunLight(sun: THREE.DirectionalLight, also: THREE.Light[] = []) {
+  sunOnly = lights([sun, ...also]);
 }
 
 /** give a material the sun (or moon) as its only direct light */

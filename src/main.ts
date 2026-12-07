@@ -94,7 +94,12 @@ async function boot() {
   csm.mapSizes = [Q.shadowMap, ...Array.from({ length: Math.max(0, Q.cascades - 2) }, () => Q.shadowMid), Q.shadowFarMap].slice(0, Q.cascades);
   sunLight.shadow.shadowNode = csm;
   scene.add(sunLight, sunLight.target);
-  setSunLight(sunLight);
+  // measuring what a torch light costs: none (v0), one seen by what the lamps light (v1), one seen by the plants and
+  // rocks too (v2), eight (v8)
+  const torchTest = new URLSearchParams(location.search).get('torchtest') ?? 'v0';
+  const torchTestLights = Array.from({ length: torchTest === 'v8' ? 8 : torchTest === 'v1' || torchTest === 'v2' ? 1 : 0 }, () => new THREE.PointLight(0xffa24a, 0, 14, 2));
+  if (torchTestLights.length) scene.add(...torchTestLights);
+  setSunLight(sunLight, torchTest === 'v2' ? torchTestLights : []);
 
   const tod = new TimeOfDay(sunLight);
   ctx.tod = tod;

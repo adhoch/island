@@ -2,10 +2,11 @@
  * The Find pulse: the player presses for it, an arrow shows the way to the nearest thing to find for a few seconds,
  * and then it has to recharge. Pure rules (no three, no DOM), so scripts/check-mystery.ts can check them.
  */
-import { ITEMS } from './items';
+import { ITEMS, RECIPES, has } from './items';
 import { nextStep } from './rules';
 import type { Difficulty, SaveData } from './Save';
 import type { MessageId, PlaceId, V2 } from './story';
+import { MARKS } from './voyage';
 
 /** how long the arrow shows after a press */
 export const SHOW_SECONDS = 4;
@@ -20,9 +21,24 @@ export interface PulseState {
 
 export const PULSE_READY: PulseState = { phase: 'ready', seconds: 0 };
 
-/** what the pulse may lead to now: the place of the waiting story step (when it has one) and every hidden thing not yet found */
-export function pulseWanted(save: SaveData): { place: PlaceId | null; items: string[] } {
-  return { place: nextStep(save)?.place ?? null, items: ITEMS.filter((item) => !save.found.includes(item.id)).map((item) => item.id) };
+/** the hidden things still to be found before `thingId` can be had: none once it is in the bag, or was made and used */
+export function missingParts(save: SaveData, thingId: string): string[] {
+  if (has(save).includes(thingId) || save.made.includes(thingId)) return [];
+  if (ITEMS.some((item) => item.id === thingId)) return save.found.includes(thingId) ? [] : [thingId];
+  const recipe = RECIPES.find((entry) => entry.output === thingId);
+  return recipe ? recipe.inputs.flatMap((input) => missingParts(save, input)) : [];
+}
+
+/**
+ * What the pulse may lead to now. When the waiting step needs a thing the player has not got: only that thing's parts
+ * still hidden (none left means it is all in the bag, waiting to be joined). While the story waits for the captain's
+ * marks: the marks not yet seen. Otherwise the waiting step's place (when it has one) and every hidden thing.
+ */
+export function pulseWanted(save: SaveData): { place: PlaceId | null; items: string[]; marks: string[] } {
+  const step = nextStep(save);
+  if (step?.needs && !has(save).includes(step.needs.thing)) return { place: null, items: missingParts(save, step.needs.thing), marks: [] };
+  if (step?.kind === 'marks') return { place: null, items: [], marks: MARKS.filter((mark) => !save.marks.includes(mark.id)).map((mark) => mark.id) };
+  return { place: step?.place ?? null, items: ITEMS.filter((item) => !save.found.includes(item.id)).map((item) => item.id), marks: [] };
 }
 
 /** the candidate nearest to `from` on the map (x and z only: the distance the arrow shows); null when there is none */

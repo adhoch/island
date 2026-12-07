@@ -330,7 +330,7 @@ async function playStory(difficulty: 'easy' | 'hard') {
     await page.screenshot({ path: `${out}/bag-${difficulty}.png` });
     await closeBag();
     const problems: string[] = [];
-    if (pageText !== story.entryText(0, difficulty)) problems.push(`the log page reads "${pageText.slice(0, 60)}..."`);
+    if (pageText !== story.entryText(0, difficulty, 0)) problems.push(`the log page reads "${pageText.slice(0, 60)}..."`);
     if (difficulty === 'easy') {
       if (!hasClue) problems.push('no picture clue on the Easy page');
       if (degrees) problems.push('the Easy compass shows degrees');

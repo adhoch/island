@@ -10,13 +10,13 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { ITEMS, MADE, RECIPES, HIDDEN_WEAPONS, ORIGINAL_ITEMS, has, kindOf, pickSpots, thing } from '../src/game/items';
 import { freshSave, parseSave, type Difficulty, type SaveData } from '../src/game/Save';
-import { actStep, bringRaft, collectItem, combine, nextStep, openChest, seeMark, storyDone, type ActContext } from '../src/game/rules';
-import { PULSE_READY, RECHARGE_SECONDS, SHOW_SECONDS, nearestOnMap, pressPulse, pulseCharge, pulseRefusal, pulseWanted, stepPulse, type PulseState } from '../src/game/pulse';
-import { CHEST, MARKS, MOORINGS, NIGHT_FOR_TORCH, RAFT_SPEED, isSea } from '../src/game/voyage';
+import { actStep, available, bringRaft, collectItem, combine, nextStep, seeMark, settle, storyDone, type ActContext } from '../src/game/rules';
+import { PULSE_READY, RECHARGE_SECONDS, SHOW_SECONDS, missingParts, nearestOnMap, pressPulse, pulseCharge, pulseRefusal, pulseWanted, stepPulse, type PulseState } from '../src/game/pulse';
+import { BERTH_NEAR, CHEST, MARKS, MOORINGS, NIGHT_FOR_TORCH, RAFT_SPEED, isSea, markOrder } from '../src/game/voyage';
 import { TOUCH_BUTTONS } from '../src/player/Touch';
 import {
-  DIAL, KEY_HALVES, MESSAGES, NOTE, PLACES, RESTS, SIGHT_BEARING, SIGNS, SKERRY_BEARING, STEPS, bearing, bearingToBeamAngle, compassPoint,
-  decode, distance, entryText, headingToBearing, pictureClue, pointBearing, pointName, type V2,
+  CODE_WORDS, DIAL, KEY_HALVES, MESSAGES, NOTE, PLACES, RESTS, SIGHT_BEARING, SIGNS, SKERRY_BEARING, STEPS, bearing, bearingToBeamAngle, compassPoint,
+  chestCode, decode, distance, encode, entrySigns, entryText, headingToBearing, lockAnswer, lockChoices, pictureClue, pointBearing, pointName, type V2,
 } from '../src/game/story';
 import { ISLETS, LIGHTHOUSE } from '../src/world/layout';
 
@@ -41,32 +41,66 @@ function criterion(id: string, run: (problems: string[]) => string) {
 const start = (difficulty: Difficulty): SaveData => ({ ...freshSave(), seed: 1, difficulty });
 const NIGHT = 1, DAY = 0;
 
-/** the context in which the waiting step succeeds */
+/** the context in which the waiting step succeeds: the right bearing, night, the dial's answer, the lock's code */
 function rightContext(save: SaveData): ActContext {
-  return { night: NIGHT, facing: SIGHT_BEARING, pick: DIAL[save.difficulty].answer };
+  const lock = nextStep(save)?.lock;
+  return { night: NIGHT, facing: SIGHT_BEARING, pick: DIAL[save.difficulty].answer, code: lock ? lockAnswer(save.seed, lock) : undefined };
 }
 
-/** play the story to its end, combining whatever a step says is missing. Returns the saves along the way */
-function playThrough(difficulty: Difficulty, problems: string[]) {
+/** the context in which a mark is seen */
+const sees = (markId: string) => (MARKS.find((mark) => mark.id === markId)!.kind === 'far' ? { scoped: true, torch: false, night: DAY } : { scoped: false, torch: true, night: NIGHT });
+
+/** find every hidden part of `thingId` and join them, as a player would: the thing ends in the bag */
+function build(save: SaveData, thingId: string): SaveData {
+  if (has(save).includes(thingId)) return save;
+  if (ITEMS.some((item) => item.id === thingId)) return collectItem(save, thingId).save;
+  const recipe = RECIPES.find((entry) => entry.output === thingId)!;
+  for (const input of recipe.inputs) save = build(save, input);
+  return combine(save, recipe.inputs[0], recipe.inputs[1]).save;
+}
+
+const SKERRY_BERTH = MOORINGS.find((mooring) => mooring.id === 'skerryMooring')!;
+
+/** put what the waiting step needs where it has to be: in the bag, in the hand, or (the raft) at the skerry's berth */
+function meetNeed(save: SaveData): SaveData {
+  const need = nextStep(save)?.needs;
+  if (!need) return save;
+  save = build(save, need.thing);
+  if (need.how === 'held') return { ...save, equipped: need.thing };
+  if (need.how === 'berthed') return bringRaft(save, SKERRY_BERTH.id).save;
+  return save;
+}
+
+/**
+ * Play the story to its end. `equipped`: collect and build what each step needs on the way, as a player must; without
+ * it the bag stays empty. Returns the saves along the way
+ */
+function playThrough(difficulty: Difficulty, problems: string[], equipped = true) {
   let save = start(difficulty);
   const trail = [save];
   for (let guard = 0; guard < 100 && !storyDone(save); guard++) {
     const step = nextStep(save)!;
+    if (equipped) save = meetNeed(save);
     // no other step can be taken now, early or out of turn
     for (const other of STEPS) {
       if (other.id !== step.id && actStep(save, other.id, rightContext(save)).save !== save) problems.push(`${difficulty}: step ${other.id} could be taken while waiting for ${step.id}`);
     }
     let outcome = step.kind === 'combine' ? combine(save, 'tornLeft', 'tornRight') : actStep(save, step.id, rightContext(save));
-    if (!outcome.ok && outcome.message === 'needLens') outcome = { ...combine(save, 'ring', 'lens'), ok: false };
+    if (step.kind === 'marks') {
+      if (outcome.save !== save) problems.push(`${difficulty}: the marks step could be taken with E`);
+      // the marks themselves: the torch is still in the hand from the keeper's book
+      const unseen = MARKS.find((mark) => !save.marks.includes(mark.id))!;
+      outcome = seeMark(save, unseen.id, sees(unseen.id));
+    } else if (!outcome.ok && outcome.message === 'needLens') outcome = { ...combine(save, 'ring', 'lens'), ok: false };
     else if (!outcome.ok && outcome.message === 'needKey') outcome = { ...combine(save, 'keyA', 'keyB'), ok: false };
     if (outcome.save === save) {
-      problems.push(`${difficulty}: stuck at step ${step.id} (${outcome.message ?? 'no move'})`);
+      if (equipped) problems.push(`${difficulty}: stuck at step ${step.id} (${outcome.message ?? 'no move'})`);
       break;
     }
     save = outcome.save;
     trail.push(save);
   }
-  if (!storyDone(save)) problems.push(`${difficulty}: the story did not finish`);
+  if (equipped && !storyDone(save)) problems.push(`${difficulty}: the story did not finish`);
   return trail;
 }
 
@@ -74,10 +108,10 @@ function playThrough(difficulty: Difficulty, problems: string[]) {
 criterion('S2', (problems) => {
   for (const difficulty of ['easy', 'hard'] as const) playThrough(difficulty, problems);
   const visited = STEPS.map((step) => (step.place ? PLACES[step.place].name : 'the bag'));
-  for (const needed of ['the spawn beach', 'the jungle trail', 'the waterfall pool', 'the top of the falls', 'the village', 'the north cliffs', 'the lighthouse', 'the skerry']) {
+  for (const needed of ['the spawn beach', 'the jungle trail', 'the waterfall pool', 'the top of the falls', 'the village', 'the north cliffs', 'the lighthouse', 'the skerry', 'the palm island']) {
     if (!visited.includes(needed)) problems.push(`no step at ${needed}`);
   }
-  return `both difficulties finish in ${STEPS.length} steps; places in order: ${visited.join(' > ')}`;
+  return `both difficulties finish in ${STEPS.length} steps, collecting and building what the steps need; places in order: ${visited.join(' > ')}`;
 });
 
 // ---- S3: every thing obtainable, every recipe makeable, a wrong pair changes nothing, places clear of hide spots
@@ -179,22 +213,23 @@ criterion('S6', (problems) => {
 // ---- S7 (data): Easy and Hard pages and hints differ as specified
 criterion('S7', (problems) => {
   STEPS.forEach((step, index) => {
-    const easy = entryText(index, 'easy'), hard = entryText(index, 'hard');
+    const easy = entryText(index, 'easy', 1), hard = entryText(index, 'hard', 1);
     if ((easy.match(/[.!?](\s|$)/g) ?? []).length !== 1) problems.push(`${step.id}: the Easy page is not one sentence`);
     if (hard.length <= easy.length) problems.push(`${step.id}: the Hard page is not fuller than the Easy one`);
     if (/[{}]/.test(hard)) problems.push(`${step.id}: the Hard page has an unfilled blank`);
     const clue = pictureClue(index);
-    // every page but the last leads somewhere, except the keeper's book: the dial it leads to is on the same shelf
-    const nextIsHere = step.id === 'note';
-    if (index < STEPS.length - 1 && !clue && !nextIsHere) problems.push(`${step.id}: no picture clue to the next place`);
-    if (clue && nextIsHere) problems.push(`${step.id}: a picture clue that points from a place to itself`);
+    // every page but the last leads somewhere, except the keeper's book (the dial it leads to is on the same shelf),
+    // the captain's letter (it leads to five marks, not a place) and the marks' page (the fifth mark may be seen anywhere)
+    const noClue = ['note', 'shelter', 'marks'].includes(step.id);
+    if (index < STEPS.length - 1 && !clue && !noClue) problems.push(`${step.id}: no picture clue to the next place`);
+    if (clue && noClue) problems.push(`${step.id}: a picture clue where the page has no next place to pace to`);
     if (clue && step.hard.includes('{lead}') && !hard.includes(`${clue.paces} paces`)) problems.push(`${step.id}: the Hard page does not give the pace count`);
   });
   if (DIAL.easy.points !== 8 || DIAL.hard.points !== 16) problems.push('the dial does not offer 8 signs on Easy and 16 points on Hard');
   const atDial: SaveData = { ...start('hard'), step: STEPS.findIndex((step) => step.kind === 'dial'), made: ['signalLens'] };
   if (actStep(atDial, 'lamp', rightContext(atDial)).message !== 'needKey') problems.push('Hard: the dial works without the cipher key');
   if (!actStep({ ...atDial, difficulty: 'easy' }, 'lamp', rightContext({ ...atDial, difficulty: 'easy' })).ok) problems.push('Easy: the dial needs the cipher key');
-  return `${STEPS.length} pages: Easy one sentence with a picture clue, Hard prose with paces; dial 8 signs / 16 points; Hard needs the key`;
+  return `${STEPS.length} pages: Easy one sentence (all ${STEPS.length} checked) with a picture clue, Hard prose with paces; no clue on note, shelter, marks and the last; dial 8 signs / 16 points; Hard needs the key`;
 });
 
 // ---- S9: enough new things, weapons and recipes
@@ -335,7 +370,8 @@ criterion('S21', (problems) => {
 
 // ---- S25: far marks need the spyglass, near marks the torch after dark
 criterion('S25', (problems) => {
-  const blank = start('easy');
+  // (the marks count once the captain's letter is read: step 11 waiting)
+  const blank: SaveData = { ...start('easy'), step: STEPS.findIndex((step) => step.kind === 'marks') };
   const cases: string[] = [];
   for (const mark of MARKS) {
     const right = mark.kind === 'far' ? { scoped: true, torch: false, night: 0 } : { scoped: false, torch: true, night: NIGHT_FOR_TORCH };
@@ -357,21 +393,21 @@ criterion('S25', (problems) => {
   return `${cases.join('; ')}; the threshold: night exactly ${NIGHT_FOR_TORCH} records, night ${NIGHT_FOR_TORCH - 0.01} does not`;
 });
 
-// ---- S27: the chest opens after five marks and gives the sail
+// ---- S27: the chest opens after five marks, to their pictures in order, and gives the sail
 criterion('S27', (problems) => {
-  let save = start('easy');
-  const context = { scoped: true, torch: true, night: 1 };
-  for (const mark of MARKS.slice(0, 4)) save = seeMark(save, mark.id, context).save;
-  const early = openChest(save);
-  if (early.save !== save || early.message !== 'chestLocked') problems.push('the chest did not refuse with four marks');
-  save = seeMark(save, MARKS[4].id, context).save;
-  const opened = openChest(save);
-  if (!opened.ok || opened.gave.join() !== 'sail' || !has(opened.save).includes('sail')) problems.push('the chest did not give the sail after five marks');
-  const again = openChest(opened.save);
+  let save: SaveData = { ...start('easy'), step: STEPS.findIndex((step) => step.kind === 'marks') };
+  for (const mark of MARKS.slice(0, 4)) save = seeMark(save, mark.id, sees(mark.id)).save;
+  const code = lockAnswer(save.seed, 'marks');
+  const early = actStep(save, 'captainChest', { night: DAY, facing: 0, code });
+  if (early.save !== save) problems.push('the chest opened with four marks');
+  save = seeMark(save, MARKS[4].id, sees(MARKS[4].id)).save;
+  const opened = actStep(save, 'captainChest', { night: DAY, facing: 0, code });
+  if (!opened.ok || opened.gave.join() !== 'sail' || !has(opened.save).includes('sail')) problems.push('the chest did not give the sail after five marks and the right order');
+  const again = actStep(opened.save, 'captainChest', { night: DAY, facing: 0, code });
   if (again.save !== opened.save || again.message !== 'chestEmpty') problems.push('the chest opened twice');
   if (!thing('sail')) problems.push('the sail is not a thing');
   if (RAFT_SPEED.plain !== 6 || RAFT_SPEED.sail !== 9) problems.push('raft speeds are not 6 and 9 m/s');
-  return `with four marks the chest stays shut and says "${MESSAGES[early.message!]}"; with five it opens and gives the ${opened.gave.join()}; a second opening gives nothing ("${MESSAGES[again.message!]}"); raft speeds in the data ${RAFT_SPEED.plain} and ${RAFT_SPEED.sail} m/s`;
+  return `with four marks the chest cannot be opened (the story still waits for the marks); with five and their pictures in order it opens and gives the ${opened.gave.join()}; a second opening gives nothing ("${MESSAGES[again.message!]}"); raft speeds in the data ${RAFT_SPEED.plain} and ${RAFT_SPEED.sail} m/s`;
 });
 
 // ---- S29: every game key has a touch button, and the buttons fit a small landscape phone
@@ -499,6 +535,220 @@ criterion('S37', (problems) => {
   const findBox = boxes.find((b) => b.label === 'Find');
   return `the game reads ${[...codes].join(', ')}, each with a touch button; KeyG's is labelled Find, centre (${findBox?.x}, ${findBox?.y}) radius ${findBox?.r} at ${WIDTH}x${HEIGHT}; all ${boxes.length} buttons lie right of x = ${WIDTH * 0.45} inside the screen, the smallest gap between two is ${gap.toFixed(1)} px`;
 });
+
+// ---- S47–S52: the story as the spine: thirteen steps, tool gates, two codes, the marks chapter, old saves, the pulse's leads
+{
+  const at = (id: string) => STEPS.findIndex((step) => step.id === id);
+  const waitingAt = (id: string, difficulty: Difficulty = 'easy'): SaveData => ({ ...start(difficulty), step: at(id) });
+  const everything = ITEMS.map((item) => item.id);
+  const anyContext: ActContext[] = [{ night: 0, facing: 0 }, { night: 1, facing: SIGHT_BEARING, pick: 0, code: [0, 1, 2] }, { night: 1, facing: 0, code: [0, 1, 2, 3, 4] }];
+
+  criterion('S47', (problems) => {
+    const ids = STEPS.map((step) => step.id).join(' ');
+    if (ids !== 'bottle stone1 tornLeft tin map sight chest lens note lamp shelter marks captainChest') problems.push(`the steps are ${ids}`);
+    const marks = STEPS[at('marks')], chest = STEPS[at('captainChest')];
+    if (marks.place !== null || marks.kind !== 'marks') problems.push('the marks step has a place or the wrong kind');
+    if (chest.place !== 'captainChest' || distance(PLACES.captainChest.at, CHEST.at) > 0 || chest.gives.join() !== 'sail') problems.push("the captain's chest step is not at CHEST.at giving the sail");
+    const stops: string[] = [];
+    for (const difficulty of ['easy', 'hard'] as const) {
+      const full = playThrough(difficulty, problems).at(-1)!;
+      if (!storyDone(full) || full.step !== 13) problems.push(`${difficulty}: the equipped play ended at step ${full.step}`);
+      const bare = playThrough(difficulty, [], false).at(-1)!;
+      stops.push(`${difficulty} ${nextStep(bare)?.id}`);
+      if (nextStep(bare)?.id !== 'tin') problems.push(`${difficulty}: the empty-bag play stopped at ${nextStep(bare)?.id}, not tin`);
+    }
+    const waiting: SaveData = { ...waitingAt('marks'), marks: MARKS.slice(0, 4).map((mark) => mark.id) };
+    for (const context of anyContext) if (actStep(waiting, 'marks', context).save !== waiting) problems.push(`actStep took the marks step with ${JSON.stringify(context)}`);
+    if (available(waiting).some((move) => move.startsWith('step:'))) problems.push('available() offers a step while the marks wait');
+    return `${STEPS.length} steps (${ids}); marks has no place, captainChest is at CHEST.at and gives sail; on Easy and Hard the play that collects and builds finishes at step 13, the empty-bag play stops at: ${stops.join(', ')}; actStep refuses marks in ${anyContext.length} contexts and available() offers no step for it`;
+  });
+
+  criterion('S48', (problems) => {
+    const said: string[] = [];
+    const gate = (label: string, save: SaveData, stepId: string, message: string | null) => {
+      const outcome = actStep(save, stepId, rightContext(save));
+      if (outcome.save !== save || outcome.ok || outcome.message !== message) problems.push(`${label}: expected a refusal with ${message}, got ${outcome.ok ? 'done' : outcome.message}`);
+    };
+    const pass = (label: string, save: SaveData, stepId: string) => {
+      if (!actStep(save, stepId, rightContext(save)).ok) problems.push(`${label}: refused`);
+    };
+    const tin = waitingAt('tin');
+    gate('tin, empty bag', tin, 'tin', 'needRod');
+    gate('tin, pole only', build(tin, 'pole'), 'tin', 'needRod');
+    pass('tin, rod in the bag (not held)', { ...build(tin, 'rod'), equipped: null }, 'tin');
+    said.push(`tin: "${MESSAGES.needRod}"`);
+    const note = waitingAt('note');
+    gate('note, no torch', note, 'note', 'needTorch');
+    gate('note, torch in the bag but not held', { ...build(note, 'torch'), equipped: null }, 'note', 'needTorch');
+    gate('note, torch owned, spyglass held', { ...build(note, 'torch'), equipped: 'spyglass' }, 'note', 'needTorch');
+    pass('note, torch held', { ...build(note, 'torch'), equipped: 'torch' }, 'note');
+    said.push(`note: "${MESSAGES.needTorch}"`);
+    const shelter = waitingAt('shelter'), withRaft = build(shelter, 'raft');
+    const [sx, sz] = PLACES.shelter.at;
+    gate('shelter, no raft', shelter, 'shelter', 'needRaft');
+    gate('shelter, no raft but a raft position near', { ...shelter, raftAt: [sx, sz - 10, 0] }, 'shelter', 'needRaft');
+    gate('shelter, raft never launched', withRaft, 'shelter', 'needRaft');
+    gate('shelter, raft at the village', bringRaft(withRaft, 'villageMooring').save, 'shelter', 'needRaft');
+    gate(`shelter, raft ${BERTH_NEAR + 1} m away`, { ...withRaft, raftAt: [sx, sz - BERTH_NEAR - 1, 0] }, 'shelter', 'needRaft');
+    pass(`shelter, raft ${BERTH_NEAR - 1} m away`, { ...withRaft, raftAt: [sx, sz - BERTH_NEAR + 1, 0] }, 'shelter');
+    const berthed = bringRaft(withRaft, SKERRY_BERTH.id).save;
+    pass('shelter, raft at the skerry berth', berthed, 'shelter');
+    said.push(`shelter: "${MESSAGES.needRaft}" (berth ${distance([berthed.raftAt![0], berthed.raftAt![1]], PLACES.shelter.at).toFixed(0)} m from the shelter, limit ${BERTH_NEAR} m)`);
+    // out of turn: no message, the same save
+    for (const stepId of ['tin', 'note', 'shelter', 'chest', 'captainChest']) {
+      const early = actStep(start('easy'), stepId, { night: 1, facing: 0, code: [0, 1, 2] });
+      if (early.ok || early.message !== null) problems.push(`${stepId} out of turn answered ${early.message}`);
+    }
+    return `each gate refuses with the same save and its own line, and passes when met: ${said.join('; ')}; a step out of turn is refused with no line`;
+  });
+
+  criterion('S49', (problems) => {
+    const words = CODE_WORDS.map((entry) => entry.word);
+    if (words.length !== 12 || new Set(words).size !== 12) problems.push(`there are ${words.length} words`);
+    for (const { word, riddle } of CODE_WORDS) {
+      const signs = encode(word);
+      if (signs.length !== 3 || new Set(signs).size !== 3 || signs.some((sign) => !KEY_HALVES.keyA.includes(sign))) problems.push(`${word} is not three different signs of the first stone`);
+      if (!riddle || new RegExp(`\\b${word}`, 'i').test(riddle)) problems.push(`${word}: no riddle, or the riddle says the word`);
+    }
+    const seen = new Set<string>();
+    for (let seed = 1; seed <= 200; seed++) seen.add(chestCode(seed).word);
+    if (seen.size !== 12) problems.push(`seeds 1-200 give ${seen.size} of the 12 words`);
+    for (let seed = 1; seed <= 20; seed++) {
+      const answer = lockAnswer(seed, 'signs');
+      for (const difficulty of ['easy', 'hard'] as const) {
+        const choices = lockChoices(seed, 'signs', difficulty);
+        if (choices.length !== (difficulty === 'easy' ? 6 : 13) || new Set(choices).size !== choices.length || answer.some((sign) => !choices.includes(sign))) problems.push(`seed ${seed} ${difficulty}: the choices are ${choices.join()}`);
+        if (choices.filter((sign) => answer.includes(sign)).join() === answer.join()) problems.push(`seed ${seed} ${difficulty}: the choices are laid out in the answer's order`);
+      }
+      const stone = at('stone1'), code = chestCode(seed);
+      if (entrySigns(stone, 'easy', seed)?.join() !== code.signs.join()) problems.push(`seed ${seed}: Easy's stone page does not carry the three signs`);
+      if (entrySigns(stone, 'hard', seed) !== null) problems.push(`seed ${seed}: Hard's stone page carries signs`);
+      const hard = entryText(stone, 'hard', seed);
+      if (!hard.includes(code.riddle) || new RegExp(`\\b${code.word}\\b`, 'i').test(hard)) problems.push(`seed ${seed}: Hard's stone page lacks the riddle or says the word`);
+    }
+    const save = waitingAt('chest'), right = lockAnswer(save.seed, 'signs');
+    const none = actStep(save, 'chest', { night: 0, facing: 0 });
+    if (none.save !== save || none.message !== 'chooseLock') problems.push('no code: not chooseLock');
+    for (const wrong of [[...right].reverse(), right.slice(0, 2), [...right, right[0]], [0, 0, 0]]) {
+      const outcome = actStep(save, 'chest', { night: 0, facing: 0, code: wrong });
+      if (outcome.save !== save || outcome.message !== 'wrongCode') problems.push(`the code ${wrong.join()} was not refused as wrong`);
+    }
+    const opened = actStep(save, 'chest', { night: 0, facing: 0, code: right });
+    if (!opened.ok || opened.gave.join() !== 'keyB,ring' || opened.save.step !== save.step + 1) problems.push('the right code did not open the chest');
+    let oneSentence = 0;
+    STEPS.forEach((_, index) => {
+      if ((entryText(index, 'easy', 7).match(/[.!?](\s|$)/g) ?? []).length === 1) oneSentence++;
+    });
+    if (oneSentence !== STEPS.length) problems.push(`${oneSentence} of ${STEPS.length} Easy pages are one sentence`);
+    return `12 words (${words.join(' ')}), each three different signs within 0-12 with its own riddle that does not say it; seeds 1-200 give all ${seen.size}; no code: chooseLock, wrong: wrongCode (same save), right: keyB and ring; choices 6 on Easy and 13 on Hard, never in the answer's order for seeds 1-20; Easy's stone page carries the three signs, Hard's the riddle and never the word; ${oneSentence} of 13 Easy pages are one sentence`;
+  });
+
+  criterion('S50', (problems) => {
+    for (const stepIndex of [0, at('shelter')]) {
+      const early: SaveData = { ...start('easy'), step: stepIndex, equipped: 'torch', made: ['torch', 'spyglass'] };
+      for (const mark of MARKS) if (seeMark(early, mark.id, sees(mark.id)).save !== early) problems.push(`${mark.id} was recorded at step ${stepIndex}`);
+    }
+    let save = waitingAt('marks');
+    for (const mark of MARKS) {
+      if (save.step !== at('marks')) problems.push('the marks step ended early');
+      save = seeMark(save, mark.id, sees(mark.id)).save;
+    }
+    if (save.step !== at('captainChest') || save.marks.length !== 5) problems.push(`after the fifth mark the step is ${save.step}`);
+    const right = lockAnswer(save.seed, 'marks');
+    if (actStep(save, 'captainChest', { night: 0, facing: 0 }).message !== 'chooseLock') problems.push('no code: not chooseLock');
+    const wrong = actStep(save, 'captainChest', { night: 0, facing: 0, code: [0, 1, 2, 3, 4] });
+    if (wrong.save !== save || wrong.message !== 'wrongCode') problems.push('the listed order was not refused as wrong');
+    const opened = actStep(save, 'captainChest', { night: 0, facing: 0, code: right });
+    if (!opened.ok || opened.gave.join() !== 'sail' || opened.save.step !== 13) problems.push('the right order did not give the sail and step 13');
+    const again = actStep(opened.save, 'captainChest', { night: 0, facing: 0, code: right });
+    if (again.save !== opened.save || again.message !== 'chestEmpty') problems.push('opened again: not chestEmpty');
+    const orders = new Set<string>();
+    for (let seed = 1; seed <= 200; seed++) orders.add(markOrder(seed).join(''));
+    if (orders.size < 20) problems.push(`seeds 1-200 give ${orders.size} orders`);
+    const fullKey = [...KEY_HALVES.keyA, ...KEY_HALVES.keyB], letter = at('shelter');
+    for (let seed = 1; seed <= 20; seed++) {
+      const order = markOrder(seed);
+      if ([...order].sort().join() !== '0,1,2,3,4') problems.push(`seed ${seed}: the order is ${order.join()}`);
+      if (lockChoices(seed, 'marks', 'easy').join() === order.join() || lockChoices(seed, 'marks', 'hard').join() === order.join()) problems.push(`seed ${seed}: the buttons are in the answer's order`);
+      const easy = entryText(letter, 'easy', seed);
+      const positions = order.map((mark) => easy.indexOf(MARKS[mark].place));
+      if (positions.some((position, i) => position < 0 || (i > 0 && position <= positions[i - 1]))) problems.push(`seed ${seed}: Easy's letter does not name the places in the answer's order`);
+      const signs = entrySigns(letter, 'hard', seed);
+      if (!signs || decode(signs, fullKey).toLowerCase() !== order.map((mark) => MARKS[mark].name).join(' ')) problems.push(`seed ${seed}: Hard's letter does not read as the names in order`);
+      if (entrySigns(letter, 'easy', seed) !== null) problems.push(`seed ${seed}: Easy's letter carries signs`);
+    }
+    const pictures = MARKS.map((mark) => mark.picture.join(''));
+    const lit = pictures.map((picture) => [...picture].filter((cell) => cell === '#').length);
+    if (new Set(pictures).size !== 5 || MARKS.some((mark) => mark.picture.length !== 5 || mark.picture.some((row) => row.length !== 5))) problems.push('the five pictures are not five different 5 x 5 grids');
+    if (lit.some((count) => count < 7) || MARKS.some((mark) => mark.picture[2][2] !== '#')) problems.push(`a picture has under 7 lit cells or an unlit centre (${lit.join()})`);
+    const names = MARKS.map((mark) => mark.name);
+    if (new Set(names).size !== 5 || names.some((name) => !/^[a-z]+$/.test(name))) problems.push(`the names are ${names.join()}`);
+    for (const id of ['shelter', 'marks']) {
+      if (pictureClue(at(id)) !== null || /paces/.test(entryText(at(id), 'hard', 1))) problems.push(`the ${id} page has a picture clue or paces`);
+    }
+    return `nothing is recorded at step 0 or with the shelter waiting; at step 11 the fifth mark makes step 12; the chest: no code chooseLock, the listed order wrongCode, the seed's order gives the sail and step 13, again chestEmpty; seeds 1-200 give ${orders.size} orders (at least 20), never the buttons' order for seeds 1-20; five different pictures with ${lit.join(', ')} lit cells of 25 (each at least 7, centre lit); names ${names.join(' ')}; for seeds 1-20 Easy's letter names the places in the answer's order and Hard's signs read, with the whole key, as the names in order; no paces or picture clue on the shelter and marks pages`;
+  });
+
+  criterion('S51', (problems) => {
+    const three = MARKS.slice(0, 3).map((mark) => mark.id), five = MARKS.map((mark) => mark.id);
+    const old = (more: Partial<SaveData>): SaveData => ({ ...start('easy'), step: 11, made: ['spyglass', 'cutlass', 'torch'], ...more });
+    const waits = old({ marks: three });
+    if (settle(waits) !== waits || nextStep(waits)?.id !== 'marks') problems.push('step 11 with three marks does not wait at marks, untouched');
+    const twelve = settle(old({ marks: five }));
+    if (twelve.step !== 12 || twelve.marks.length !== 5) problems.push(`step 11 with five marks settles to ${twelve.step}`);
+    const done = settle(old({ marks: five, made: ['spyglass', 'cutlass', 'torch', 'sail'] }));
+    if (done.step !== 13 || !storyDone(done)) problems.push(`step 11 with five marks and the sail settles to ${done.step}`);
+    // a made-up save: the shelter waiting, five marks and the sail already there
+    let ten: SaveData = { ...waitingAt('shelter'), marks: five, made: ['raft', 'sail'] };
+    ten = bringRaft(ten, SKERRY_BERTH.id).save;
+    const through = actStep(ten, 'shelter', rightContext(ten));
+    if (!through.ok || through.save.step !== 13) problems.push(`the made-up step-10 save lands on ${through.save.step}`);
+    const sails = through.save.made.filter((id) => id === 'sail').length;
+    if (sails !== 1 || done.made.filter((id) => id === 'sail').length !== 1) problems.push(`settling left ${sails} sails in made`);
+    // a stored old save goes through parseSave and settle to the same things
+    const loaded = parseSave(JSON.parse(JSON.stringify(old({ marks: five, found: ['sword', 'stick'] }))));
+    if (!loaded || settle(loaded).step !== 12 || settle(loaded).found.join() !== 'sword,stick') problems.push('a stored finished save does not load and settle to step 12 with its things');
+    const keys = Object.keys(freshSave()).sort().join(' ');
+    if (keys !== 'difficulty equipped finder found made marks raftAt seed step used') problems.push(`a fresh save has the keys ${keys}`);
+    return `step 11 and three marks waits at marks with the three kept (settle returns the same save); step 11 and five marks -> 12; with the sail too -> 13; a made-up step-10 save with five marks and the sail, played through the shelter, lands on ${through.save.step}; sail is in made exactly ${sails} time; a stored finished save loads, settles to 12 and keeps what was found; a fresh save has exactly the ten keys`;
+  });
+
+  criterion('S52', (problems) => {
+    const cases: string[] = [];
+    const wanted = (save: SaveData) => {
+      const w = pulseWanted(save);
+      return `${w.place ?? 'no place'} | ${[...w.items].sort().join(',') || 'no items'} | ${w.marks.join(',') || 'no marks'}`;
+    };
+    const expect = (label: string, save: SaveData, value: string) => {
+      if (wanted(save) !== value) problems.push(`${label}: wanted ${wanted(save)}, expected ${value}`);
+      else cases.push(`${label}: ${value}`);
+    };
+    const others = (save: SaveData) => ITEMS.filter((item) => !save.found.includes(item.id)).map((item) => item.id).sort().join(',') || 'no items';
+    const tin = waitingAt('tin');
+    expect('tin, no rod', tin, 'no place | cord,hook,stick | no marks');
+    expect('tin, stick found', collectItem(tin, 'stick').save, 'no place | cord,hook | no marks');
+    expect('tin, pole made', build(tin, 'pole'), 'no place | hook | no marks');
+    const allParts = collectItem(build(tin, 'pole'), 'hook').save;
+    expect('tin, every part found but not joined', allParts, 'no place | no items | no marks');
+    if (pulseRefusal(allParts) !== 'findInBag') problems.push('every rod part found but not joined: the refusal is not findInBag');
+    const rod = build(tin, 'rod');
+    expect('tin, rod owned', rod, `tin | ${others(rod)} | no marks`);
+    const note = waitingAt('note');
+    expect('note, no torch', note, 'no place | driftwood,rag | no marks');
+    const torch = { ...build(note, 'torch'), equipped: null };
+    expect('note, torch owned but not held', torch, `logStand | ${others(torch)} | no marks`);
+    const shelter = waitingAt('shelter');
+    expect('shelter, no raft', shelter, 'no place | handle,logs,plank,rope | no marks');
+    expect('shelter, hull made', build(shelter, 'hull'), 'no place | handle,plank | no marks');
+    const raft = build(shelter, 'raft');
+    expect('shelter, raft owned but not berthed there', raft, `shelter | ${others(raft)} | no marks`);
+    const marks: SaveData = { ...waitingAt('marks'), marks: ['stackMark', 'jettyMark'] };
+    expect('marks waiting, two seen', marks, 'no place | no items | isletMark,towerMark,houseMark');
+    expect('marks waiting, nothing hidden', { ...marks, found: everything }, 'no place | no items | isletMark,towerMark,houseMark');
+    if (missingParts(tin, 'raft').sort().join() !== 'handle,logs,plank,rope') problems.push('missingParts(raft) is wrong');
+    return `(place | hidden things | marks) ${cases.join('; ')}; every part found but not joined refuses with findInBag ("${MESSAGES.findInBag}")`;
+  });
+}
 
 // ---- S32: saves from before the raft load with no raft and no marks
 {

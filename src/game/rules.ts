@@ -7,8 +7,8 @@
  */
 import { ITEMS, RECIPES, has, holdable, thing } from './items';
 import type { SaveData } from './Save';
-import { CHEST, MARKS, MOORINGS, NIGHT_FOR_TORCH } from './voyage';
-import { DIAL, SIGHT_BEARING, SIGHT_TOLERANCE, STEPS, bearingDifference, type MessageId, type StoryStep } from './story';
+import { BERTH_NEAR, MARKS, MOORINGS, NIGHT_FOR_TORCH } from './voyage';
+import { DIAL, PLACES, SIGHT_BEARING, SIGHT_TOLERANCE, STEPS, bearingDifference, distance, lockAnswer, type MessageId, type StepNeed, type StoryStep } from './story';
 
 export interface Outcome {
   save: SaveData;
@@ -31,10 +31,38 @@ export function storyDone(save: SaveData) {
   return save.step >= STEPS.length;
 }
 
+/**
+ * Move the story past whatever is already done, and give back the same save when nothing is: the marks chapter with
+ * all five marks seen, the captain's chest with what it holds already in the bag. A save from before these were
+ * steps can hold both. Nothing is added to the bag.
+ */
+export function settle(save: SaveData): SaveData {
+  for (;;) {
+    const step = nextStep(save);
+    const done = step?.kind === 'marks'
+      ? MARKS.every((mark) => save.marks.includes(mark.id))
+      : step?.id === 'captainChest' && step.gives.every((id) => save.made.includes(id));
+    if (!done) return save;
+    save = { ...save, step: save.step + 1 };
+  }
+}
+
 function advance(save: SaveData, step: StoryStep, extra: Partial<SaveData> = {}): Outcome {
   const next = { ...save, ...extra, step: save.step + 1 };
   next.made = [...next.made, ...step.gives];
-  return { save: next, ok: true, message: null, gave: step.gives };
+  return { save: settle(next), ok: true, message: null, gave: step.gives };
+}
+
+const NEED_MESSAGES: Record<StepNeed['thing'], MessageId> = { rod: 'needRod', torch: 'needTorch', raft: 'needRaft' };
+
+/** whether the thing a step cannot be done without is where it has to be */
+function needMet(save: SaveData, step: StoryStep) {
+  const need = step.needs;
+  if (!need) return true;
+  if (!has(save).includes(need.thing)) return false;
+  if (need.how === 'held') return save.equipped === need.thing;
+  if (need.how === 'berthed') return !!save.raftAt && !!step.place && distance([save.raftAt[0], save.raftAt[1]], PLACES[step.place].at) <= BERTH_NEAR;
+  return true;
 }
 
 /** pick up a hidden item. A weapon or tool goes straight into the hand, as in the first hunt */
@@ -75,12 +103,23 @@ export interface ActContext {
   facing: number;
   /** the dial position chosen, if the player has chosen one */
   pick?: number;
+  /** what the player set on a lock, in order: sign numbers for the sea chest, indices into MARKS for the captain's */
+  code?: number[];
 }
 
 /** do the story step `stepId`, standing at its place. Only the step the story is waiting for can be done */
 export function actStep(save: SaveData, stepId: string, context: ActContext): Outcome {
+  // (the captain's chest can still be looked into when the story is over)
+  if (stepId === 'captainChest' && storyDone(save)) return refused(save, 'chestEmpty');
   const step = nextStep(save);
-  if (!step || step.id !== stepId || step.kind === 'combine') return refused(save);
+  // a combine step is done in the bag, the marks step by seeing the marks
+  if (!step || step.id !== stepId || step.kind === 'combine' || step.kind === 'marks') return refused(save);
+  if (!needMet(save, step)) return refused(save, NEED_MESSAGES[step.needs!.thing]);
+  if (step.lock) {
+    if (!context.code) return refused(save, 'chooseLock');
+    const answer = lockAnswer(save.seed, step.lock);
+    return context.code.length === answer.length && answer.every((value, i) => value === context.code![i]) ? advance(save, step) : refused(save, 'wrongCode');
+  }
   if (step.kind === 'sight') {
     const off = Math.abs(bearingDifference(context.facing, SIGHT_BEARING));
     return off <= SIGHT_TOLERANCE[save.difficulty] ? advance(save, step) : refused(save, 'sightTurn');
@@ -116,27 +155,24 @@ export interface SeeContext {
   night: number;
 }
 
-/** record one of the captain's marks: a far one through the spyglass, a near one by torchlight after dark */
+/**
+ * Record one of the captain's marks: a far one through the spyglass, a near one by torchlight after dark. They count
+ * only while the story waits for them (the captain's letter has been read); the fifth ends that chapter.
+ */
 export function seeMark(save: SaveData, markId: string, context: SeeContext): Outcome {
   const mark = MARKS.find((entry) => entry.id === markId);
-  if (!mark || save.marks.includes(markId)) return refused(save);
+  const step = nextStep(save);
+  if (!mark || step?.kind !== 'marks' || save.marks.includes(markId)) return refused(save);
   const shown = mark.kind === 'far' ? context.scoped : context.torch && context.night >= NIGHT_FOR_TORCH;
   if (!shown) return refused(save);
-  return { save: { ...save, marks: [...save.marks, markId] }, ok: true, message: null, gave: [] };
-}
-
-/** the captain's chest opens for whoever has seen all five marks, once */
-export function openChest(save: SaveData): Outcome {
-  if (CHEST.gives.every((id) => save.made.includes(id))) return refused(save, 'chestEmpty');
-  if (MARKS.some((mark) => !save.marks.includes(mark.id))) return refused(save, 'chestLocked');
-  return { save: { ...save, made: [...save.made, ...CHEST.gives] }, ok: true, message: null, gave: CHEST.gives };
+  return { save: settle({ ...save, marks: [...save.marks, markId] }), ok: true, message: null, gave: [] };
 }
 
 /** every move open now: the waiting story step, and each pair in the bag that combines */
 export function available(save: SaveData): string[] {
   const moves: string[] = [];
   const step = nextStep(save);
-  if (step && step.kind !== 'combine') moves.push(`step:${step.id}`);
+  if (step && step.kind !== 'combine' && step.kind !== 'marks') moves.push(`step:${step.id}`);
   const held = has(save);
   for (const recipe of RECIPES) if (held.includes(recipe.inputs[0]) && held.includes(recipe.inputs[1])) moves.push(`combine:${recipe.inputs[0]}+${recipe.inputs[1]}`);
   for (const item of ITEMS) if (!save.found.includes(item.id)) moves.push(`collect:${item.id}`);

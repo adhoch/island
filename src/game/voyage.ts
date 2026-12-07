@@ -3,6 +3,7 @@
  * no DOM), so scripts/check-mystery.ts can check it. Coordinates are (x, z) in metres.
  */
 import { ISLETS, LIGHTHOUSE } from '../world/layout';
+import { rng } from './Save';
 import type { V2 } from './story';
 
 /** a post in the shallows where the raft can be called to. `berth` is where it then floats: x, z, heading */
@@ -32,17 +33,42 @@ export interface Mark {
   board?: { size: number; seenFrom: V2 };
   /** what the bag says while the mark has not been seen */
   hint: string;
+  /** one word for the mark: the captain's letter spells these in signs on Hard */
+  name: string;
+  /** where it is, as Easy's letter says it */
+  place: string;
+  /** the mark's own picture: five rows of five cells, `#` lit */
+  picture: string[];
 }
 
 const STACK = ISLETS[1].c as V2, PALM_ISLET = ISLETS[0].c as V2;
 
 export const MARKS: Mark[] = [
-  { id: 'stackMark', kind: 'far', at: STACK, height: 39.5, board: { size: 4, seenFrom: LIGHTHOUSE.p as V2 }, hint: 'On top of a tall rock out in the sea, west of the lighthouse. Sail close on your raft and look up.' },
-  { id: 'isletMark', kind: 'far', at: PALM_ISLET, height: 4, board: { size: 2.5, seenFrom: [596, 34] }, hint: 'On the little island with the palm trees, east of the beach where you woke up.' },
-  { id: 'towerMark', kind: 'far', at: LIGHTHOUSE.p as V2, height: 0, hint: 'Near the top of the lighthouse, under the lamp.' },
-  { id: 'jettyMark', kind: 'near', at: [-452, 386], height: 0, hint: 'At the very end of the long jetty in the village.' },
-  { id: 'houseMark', kind: 'near', at: [LIGHTHOUSE.p[0] - 6.2, LIGHTHOUSE.p[1] + 7.4], height: 0, hint: "On the wall of the keeper's house, beside the lighthouse." },
+  { id: 'stackMark', kind: 'far', at: STACK, height: 39.5, board: { size: 4, seenFrom: LIGHTHOUSE.p as V2 }, hint: 'On top of a tall rock out in the sea, west of the lighthouse. Sail close on your raft and look up.', name: 'rock', place: 'the tall rock', picture: ['..#..', '.###.', '..#..', '#.#.#', '.###.'] },
+  { id: 'isletMark', kind: 'far', at: PALM_ISLET, height: 4, board: { size: 2.5, seenFrom: [596, 34] }, hint: 'On the little island with the palm trees, east of the beach where you woke up.', name: 'palm', place: 'the palm island', picture: ['.....', '.##.#', '####.', '.##.#', '.....'] },
+  { id: 'towerMark', kind: 'far', at: LIGHTHOUSE.p as V2, height: 0, hint: 'Near the top of the lighthouse, under the lamp.', name: 'lamp', place: 'the lighthouse', picture: ['..#..', '..#..', '#####', '.#.#.', '#...#'] },
+  { id: 'jettyMark', kind: 'near', at: [-452, 386], height: 0, hint: 'At the very end of the long jetty in the village.', name: 'jetty', place: 'the jetty', picture: ['..#..', '..##.', '..#..', '#####', '.###.'] },
+  { id: 'houseMark', kind: 'near', at: [LIGHTHOUSE.p[0] - 6.2, LIGHTHOUSE.p[1] + 7.4], height: 0, hint: "On the wall of the keeper's house, beside the lighthouse.", name: 'house', place: "the keeper's house", picture: ['#...#', '##.##', '.###.', '..#..', '.....'] },
 ];
+
+/**
+ * The order the captain's chest wants the five marks' pictures in, as indices into MARKS. It changes with the hunt,
+ * and is never the order the marks are listed in (the lock's buttons are in that order).
+ */
+export function markOrder(seed: number): number[] {
+  const rand = rng((seed ^ 0x51ed270b) >>> 0);
+  for (;;) {
+    const order = MARKS.map((_, index) => index);
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    if (order.some((mark, index) => mark !== index)) return order;
+  }
+}
+
+/** how near its place (m) a step that needs the raft wants the raft berthed: the skerry's berth is 16 m from the shelter */
+export const BERTH_NEAR = 30;
 
 /** the captain's chest, on the palm islet, and what is in it */
 export const CHEST: { at: V2; gives: string[] } = { at: [816, -44], gives: ['sail'] };

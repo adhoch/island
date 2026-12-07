@@ -4,7 +4,7 @@
  * E:\shots\island\<round>\perf\.
  *
  *   pnpm perf --round round-01 [--spots ...] [--conditions ...] [--seconds 5] [--mode both|uncapped|capped] [--dev]
- *             [--q "extra=url&params"]
+ *             [--q "extra=url&params"] [--out <folder to use in place of E:\shots\island>]
  *
  * By default it runs twice: once uncapped (Chrome without vsync or a frame limit, the game's cap off: the frame time a
  * view really costs, whatever display the window is on) and once with the game's own cap (an integer divisor of the
@@ -22,7 +22,7 @@ const conditions = a.get('conditions', 'sunrise,noon,sunset,night,rain').split('
 const seconds = Number(a.get('seconds', '5'));
 const mode = a.has('uncapped') ? 'uncapped' : a.get('mode', 'both');
 const view = a.get('view', 'follow');
-const outDir = join('E:\\shots\\island', round, 'perf');
+const outDir = join(a.get('out', 'E:\\shots\\island'), round, 'perf');
 mkdirSync(outDir, { recursive: true });
 const COND = CONDITIONS;
 checkConditions(conditions);

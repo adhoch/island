@@ -2,8 +2,9 @@
  * The hunt's on-screen parts, all plain DOM over the canvas: the prompt, the banner when something is found, a small
  * found-count badge, a line for hints, and the journal (the bag). The bag lists the weapons (a clue while one is
  * hidden, a tap to hold it once found), the other things found, made or given (two of them can be put together),
- * and the keeper's log. The lamp dial in the lighthouse opens here too. Sized for small hands on a tablet: every
- * choice is a button, and nothing is ever typed.
+ * and the keeper's log. The lamp dial in the lighthouse opens here too, and so do a new page of the log, the moment it
+ * is earned, and the locks of the two chests. Sized for small hands on a tablet: every choice is a button, and nothing
+ * is ever typed.
  */
 import type { Thing } from './items';
 import type { Difficulty } from './Save';
@@ -25,6 +26,32 @@ export interface LogEntry {
   text: string;
   /** Easy's picture clue to the next place */
   clue: PictureClue | null;
+  /** a row of signs the page carries under its words (a code, or words written in signs); -1 is a gap */
+  signs: number[] | null;
+}
+
+/** one of the captain's marks as the bag and the chest's lock show it: `picture` is five rows of five cells, `#` lit */
+export interface MarkView {
+  hint: string;
+  seen: boolean;
+  name: string;
+  picture: string[];
+}
+
+/**
+ * A chest's lock. `choices` are the buttons in the order they are laid out, `slots` how many must be tapped. Signs:
+ * `letters` shows each sign's letter on its button (Hard: the stone's half of the key); `answer` is drawn above to
+ * be copied (Easy). Marks: `pictures` gives each choice its picture and, on Easy, the place it stands for.
+ */
+export interface LockView {
+  kind: 'signs' | 'marks';
+  title: string;
+  sub: string;
+  choices: number[];
+  slots: number;
+  letters: boolean;
+  answer: number[] | null;
+  pictures: { picture: string[]; label: string | null }[] | null;
 }
 
 /** everything the bag shows besides the weapons */
@@ -34,10 +61,10 @@ export interface JournalMore {
   difficulty: Difficulty;
   /** the secret note, once the player has it: sign numbers, -1 for a space */
   note: number[] | null;
-  /** the signs the player can read (Hard, with the whole cipher key) */
+  /** the signs the player can read (Hard: the first stone's half, then the whole cipher key) */
   key: number[] | null;
-  /** the captain's marks, once the player has the spyglass or the torch: a hint for each, and whether it is seen */
-  marks: { hint: string; seen: boolean }[] | null;
+  /** the captain's marks, once his letter is read: a hint for each, and its picture and name once it is seen */
+  marks: MarkView[] | null;
 }
 
 export interface JournalActions {
@@ -76,6 +103,24 @@ const CSS = `
   #hunt .marks ul { margin: 6px 0 0; padding-left: 22px; }
   #hunt .marks li { margin: 3px 0; }
   #hunt .marks li.seen { color: #2f6b3a; font-weight: 700; }
+  #hunt .marks li svg { width: 34px; height: 34px; margin-right: 8px; vertical-align: middle; }
+  #hunt svg.pic { background: #fffaf0; border-radius: 4px; }
+  #hunt svg.pic path { fill: #b3261a; stroke: none; }
+  #hunt .lock .slots { display: flex; gap: 8px; margin: 8px 0; }
+  #hunt .lock .slots span { width: 44px; height: 44px; border-radius: 10px; border: 2px dashed rgba(42, 28, 16, 0.35); display: flex; align-items: center; justify-content: center; }
+  #hunt .lock .slots span.full { border-style: solid; background: #fffaf0; }
+  #hunt .lock .slots svg { width: 32px; height: 32px; }
+  #hunt .lock .choices { display: flex; flex-wrap: wrap; gap: 6px; }
+  #hunt .lock .choices button { min-width: 50px; min-height: 50px; padding: 2px 4px; border-radius: 10px; border: 2px solid rgba(42, 28, 16, 0.25); background: #fffaf0; color: #2a1c10; font: 700 13px/1.1 inherit; }
+  #hunt .lock .choices button:disabled { opacity: 0.3; }
+  #hunt .lock .choices svg { display: block; width: 30px; height: 30px; margin: 0 auto; }
+  #hunt .lock .row { margin-top: 10px; }
+  @media (max-height: 420px) {
+    #hunt .page.lock { padding: 12px 16px; }
+    #hunt .page.lock h2:first-child { font-size: 19px; }
+    #hunt .page.lock p.sub { margin-bottom: 4px; font-size: 14px; }
+    #hunt .lock .signs { margin: 2px 0; }
+  }
   #hunt .page h2:first-child { margin-top: 0; font-size: 24px; }
   #hunt .page p.sub { margin: 0 0 12px; opacity: 0.7; }
   #hunt .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
@@ -134,6 +179,28 @@ function drawing(box: number, paths: string[], circles: [number, number, number]
 
 const signDrawing = (sign: number) => drawing(24, [signPath(SIGNS[sign])]);
 
+/** one of the captain's marks' pictures: its lit cells as squares on a 5 x 5 board */
+function markPicture(picture: string[]) {
+  const cells: string[] = [];
+  picture.forEach((row, y) => [...row].forEach((cell, x) => {
+    if (cell === '#') cells.push(`M${x} ${y}h1v1h-1z`);
+  }));
+  const svg = drawing(5, [cells.join(' ')]);
+  svg.setAttribute('class', 'pic');
+  return svg;
+}
+
+/** one page of the keeper's log: its picture clue, title, words, and the signs it carries */
+function entryBox(entry: LogEntry) {
+  const box = el('div', '', 'entry');
+  const words = el('div');
+  words.append(el('h3', entry.title), el('p', entry.text));
+  if (entry.signs) words.append(signRow(entry.signs));
+  if (entry.clue) box.append(pictureClue(entry.clue));
+  box.append(words);
+  return box;
+}
+
 /** a row of signs; -1 leaves a gap between words */
 function signRow(signs: number[]) {
   const row = el('div', '', 'signs');
@@ -188,8 +255,10 @@ export class Journal {
   private combining = false;
   private picked: string | null = null;
   private shown = true;
-  /** the page shows the lamp dial, not the bag */
+  /** the page shows the lamp dial, a new page of the log, or a lock: not the bag */
   private dialing = false;
+  reading = false;
+  locking = false;
   private last: { entries: JournalEntry[]; finder: boolean; touch: boolean; more?: JournalMore } | null = null;
   open = false;
 
@@ -314,13 +383,30 @@ export class Journal {
     this.armed = false;
     this.combining = false;
     this.picked = null;
-    this.dialing = false;
+    this.showOnly(null);
     this.book.classList.toggle('on', on);
     // the mouse is needed for the cards
     if (on) {
       document.exitPointerLock?.();
       this.draw();
     } else this.actions.closed();
+  }
+
+  /** the book shows one thing in place of the bag (or the bag again: null) */
+  private showOnly(view: 'dial' | 'page' | 'lock' | null) {
+    this.dialing = view === 'dial';
+    this.reading = view === 'page';
+    this.locking = view === 'lock';
+    this.page.classList.toggle('lock', view === 'lock');
+    this.page.dataset.view = view ?? 'bag';
+  }
+
+  /** open the book on `view`, also when the bag is already open (a page earned by joining two things there) */
+  private openOn(view: 'dial' | 'page' | 'lock') {
+    this.toggle(true);
+    this.combining = false;
+    this.picked = null;
+    this.showOnly(view);
   }
 
   render(entries: JournalEntry[], finder: boolean, touch: boolean, more?: JournalMore) {
@@ -362,7 +448,7 @@ export class Journal {
   }
 
   private draw() {
-    if (!this.last || !this.open || this.dialing) return;
+    if (!this.last || !this.open || this.dialing || this.reading || this.locking) return;
     const { entries, finder, more } = this.last;
     const found = entries.filter((e) => e.found).length;
     const cards = el('div', '', 'cards');
@@ -413,26 +499,25 @@ export class Journal {
         if (more.note) {
           parts.push(el('p', more.key ? 'The secret note, and the signs you can read:' : 'The secret note:', 'sub'), signRow(more.note));
           if (more.key) parts.push(keyTable(more.key));
-        }
+        } else if (more.key) parts.push(el('p', 'The signs you can read:', 'sub'), keyTable(more.key));
         // the newest entry first: it says where to go next
-        [...more.log].reverse().forEach((entry) => {
-          const box = el('div', '', 'entry');
-          const words = el('div');
-          words.append(el('h3', entry.title), el('p', entry.text));
-          if (entry.clue) box.append(pictureClue(entry.clue));
-          box.append(words);
-          parts.push(box);
-        });
+        [...more.log].reverse().forEach((entry) => parts.push(entryBox(entry)));
       }
       if (more.marks) {
         const seen = more.marks.filter((mark) => mark.seen).length;
         const section = el('div', '', 'marks');
         section.append(
           el('h2', "The captain's marks"),
-          el('p', `The captain left five marks round the island. You have seen ${seen} of 5. Three are far away: hold the spyglass and look through it. Two only show at night: hold the torch and stand close. See all five and his chest on the little palm island will open.`, 'sub'),
+          el('p', `The captain left five marks round the island. You have seen ${seen} of 5. Three are far away: hold the spyglass and look through it. Two only show at night: hold the torch and stand close. Each mark has its own picture, and his chest wants all five.`, 'sub'),
         );
         const list = el('ul');
-        for (const mark of more.marks) list.append(el('li', mark.seen ? `Seen! ${mark.hint}` : mark.hint, mark.seen ? 'seen' : ''));
+        for (const mark of more.marks) {
+          const item = el('li', '', mark.seen ? 'seen' : '');
+          item.dataset.mark = mark.name;
+          if (mark.seen) item.append(markPicture(mark.picture), `Seen! Its name is "${mark.name}". ${mark.hint}`);
+          else item.append(mark.hint);
+          list.append(item);
+        }
         section.append(list);
         parts.push(section);
       }
@@ -453,8 +538,7 @@ export class Journal {
    * remembered.
    */
   openDial(points: 8 | 16, note: number[] | null, key: number[] | null, pick: (index: number) => void) {
-    this.toggle(true);
-    this.dialing = true;
+    this.openOn('dial');
     const dial = el('div', '', 'dial');
     for (let i = 0; i < points; i++) {
       const a = (i / points) * Math.PI * 2;
@@ -481,4 +565,64 @@ export class Journal {
     this.page.scrollTop = 0;
   }
 
+  /** a page of the keeper's log, put in front of the player the moment it is earned; it stays until it is closed */
+  openPage(entry: LogEntry) {
+    this.openOn('page');
+    const row = el('div', '', 'row');
+    const close = el('button', 'Back to the island');
+    close.addEventListener('click', () => this.toggle(false));
+    row.append(close);
+    this.page.replaceChildren(el('h2', "A new page in the keeper's log"), entryBox(entry), row);
+    this.page.scrollTop = 0;
+  }
+
+  /**
+   * A chest's lock: tap the choices in order to fill the slots. `pick` gets what was set once the last slot is full.
+   * Closing it half set keeps nothing.
+   */
+  openLock(lock: LockView, pick: (code: number[]) => void) {
+    this.openOn('lock');
+    const code: number[] = [];
+    const face = (choice: number) => (lock.pictures ? markPicture(lock.pictures[choice].picture) : signDrawing(choice));
+    const slots = el('div', '', 'slots');
+    const choices = el('div', '', 'choices');
+    const fill = () => {
+      slots.replaceChildren(...Array.from({ length: lock.slots }, (_, i) => {
+        const slot = el('span', '', i < code.length ? 'full' : '');
+        if (i < code.length) slot.append(face(code[i]));
+        return slot;
+      }));
+      for (const button of choices.querySelectorAll('button')) button.disabled = code.includes(Number(button.dataset.lock));
+    };
+    for (const choice of lock.choices) {
+      const button = el('button');
+      button.dataset.lock = String(choice);
+      button.append(face(choice));
+      const label = lock.pictures ? lock.pictures[choice].label : lock.letters ? String.fromCharCode(65 + choice) : null;
+      if (label) button.append(label);
+      button.addEventListener('click', () => {
+        code.push(choice);
+        fill();
+        if (code.length < lock.slots) return;
+        this.toggle(false);
+        pick(code);
+      });
+      choices.appendChild(button);
+    }
+    fill();
+    const row = el('div', '', 'row');
+    const again = el('button', 'Start again', 'soft');
+    again.addEventListener('click', () => {
+      code.length = 0;
+      fill();
+    });
+    const close = el('button', 'Back to the island');
+    close.addEventListener('click', () => this.toggle(false));
+    row.append(again, close);
+    const parts: Node[] = [el('h2', lock.title), el('p', lock.sub, 'sub')];
+    if (lock.answer) parts.push(signRow(lock.answer));
+    parts.push(slots, choices, row);
+    this.page.replaceChildren(...parts);
+    this.page.scrollTop = 0;
+  }
 }

@@ -677,3 +677,38 @@ mode at flyover poses or set cameras, hidden objects, `--dsf`, `--bias`); interl
 * A first touch builds the touch buttons for the rest of the page load. At 640 x 360 the Look and Bag buttons then lie
   over some of Hard's thirteen lock buttons. Not fixed (the touch buttons are not hidden while the book is open).
 * The walk's `giveParts` rewrites the stored save and reloads; never call it inside `noCompile`.
+
+## Ship thread (the first side mystery: the crew, the questions page, the ship's bell)
+
+* **A side thread, beside the log.** `src/game/thread.ts` holds all of it as pure data and rules: the four crew, the
+  captain's and the ship's names, the bell's place and code, the pages, the questions. It never touches `story.ts`,
+  `rules.ts` or `pulse.ts`, no log step waits for it, and it waits for no log step. The later threads (keeper,
+  village) should copy this shape: one module, things in `ITEMS`/`MADE`, one device, one question answered.
+* **No new save key.** A crew find is a hidden thing of kind `story` (appended to `ITEMS`, so it is in `found`); the
+  confession is a `MADE` thing of kind `story` (in `made`). `isThreadThing` keeps both out of the bag's "Other
+  things"; they show on the questions page, each with a Read button that opens its page again. Old saves load as they
+  are. `scripts/check-mystery.ts` S62 holds the first seventeen things' spots to a recorded baseline.
+* **The code is dealt by the seed.** `watchOrder` (who kept which of four watches) and `bellCounts` (1 to 4 bells,
+  each once); the code is the counts in watch order and is never 1-2-3-4 (the first two watches swap). Easy: each
+  find says its watch and its bells, and the bell's page lists the order to copy. Hard: each find says its bells and
+  whom it woke; the last watch "woke nobody" and the first is the one nobody woke, so exactly one order fits (S63
+  tries all 24 on 200 seeds).
+* **The bell** (`Landmarks.shipBell`, at `BELL.at`, about 20 m from the signal stand) is a `Target` of its own, not a
+  story step. `ringBell` refuses with the same save and a line until all four finds are made, asks for the code,
+  refuses a wrong order, and gives the confession once. Each tap on the bell's page rings that many strokes
+  (`Game.toll`): three sine partials through `blip`, counted in `strokes` before the mute test so the muted walk can
+  read them from `state()`.
+* **The questions page** (`questionsView`) lists what is unexplained: who left the gifts (answered by the log's
+  `shelter` step), the ship (this thread), and whose seal coat it was (opened by the bell, and marked "not told yet":
+  the follower thread answers it). A question's or fate's text must hold no figure and no number word (S65), or it
+  could give a code away.
+* **A find's page** opens in front of the player on pickup through `Journal.openPage(entry, heading)`; the heading is
+  the thread's own, not the keeper's-log one.
+
+### Gotchas
+* The walk's S36 hands the pulse over from the hidden thing farthest from the first stone on seed 1 and picks it up.
+  A crew find there would open its page over the arrow, so S62 requires another thing to lie strictly farther.
+* Crew stand-ins (`placeholders.ts`) use only `mat()` colour, roughness and metalness triples another stand-in
+  already makes: a new hunt places them in play, and a new material would compile a pipeline then.
+* The bell's four buttons are 56 px and left-aligned: at 640 x 360 they end left of the touch buttons (x >= 360).
+* `checkThread` needs the stored save as text; the walk's older `storedSave` returns it parsed.

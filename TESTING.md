@@ -235,6 +235,8 @@ pnpm walk:mystery --out <folder>                               # the story, the 
 pnpm walk:mystery --out <folder> --only motion                 # only the walk / sprint / jump / swim comparison
 pnpm walk:mystery --out <folder> --only raft                   # only the raft, the spyglass, the torch and the marks (about 3 minutes)
 pnpm walk:mystery --out <folder> --only spine                  # only the gates, locks, pages, marks and pulse of the story spine [--difficulty easy|hard]
+pnpm walk:mystery --out <folder> --only thread                 # only the ship's thread: crew finds, questions page, the bell [--difficulty easy|hard]
+pnpm walk:mystery --out <folder> --only spots                  # only: stand on every hide spot and landmark
 pnpm walk:mystery --out <folder> --smoke                       # only: does it boot with a story state
 ```
 
@@ -259,6 +261,16 @@ For the story spine: `reading` (a new page of the log is open), `locking` (a che
 picture each mark was built with, five rows of five cells) and `marksLit` (the near marks' paint is lit). The book's
 page carries `data-view` (`bag`, `page`, `lock`, `dial`); a lock's buttons carry `data-lock`. `WALK_TRACE=1` makes the
 walk print its progress.
+
+For the ship's thread: `bell` (where the ship's bell stands), `strokes` (bell strokes asked of the sound since the
+page loaded, counted even when muted) and `heading` (the heading of the page being read). The bag's questions part is
+`#hunt .questions`: each `.question` carries `data-question` (`gifts`, `ship`, `coat`) and `data-state` (`open`,
+`answered`, `untold`), each crew row `data-crew` and `data-found`, each Read button `data-read`. The bell's page is a
+lock with `data-lock="bell"` on the page and `data-lock="1"` to `"4"` on its buttons.
+
+By hand: pick up the four things the crew left (one in each quarter of the island; the questions page gives a hint for
+each once the first is found), then press E at the bell on the north cliffs, west of the signal stand. Easy's page
+lists the order to copy; on Hard work the order out from who woke whom. A wrong order costs nothing.
 
 The walk's motion check plays a scripted walk, sprint, jump and swim in fixed steps (`__island.manual(true)`,
 `__island.act('run', seconds, yaw)`) and compares where the player and the camera end with a recording

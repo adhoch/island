@@ -560,9 +560,10 @@ export class Journal {
   private questionsPart(questions: QuestionView[]) {
     const section = el('div', '', 'questions');
     section.append(el('h2', 'Questions'), el('p', 'What is still a mystery on this island, and what you know so far.', 'sub'));
-    const readButton = (id: string, label: string) => {
-      const button = el('button', label, 'read');
+    const readButton = (id: string, about: string) => {
+      const button = el('button', 'Read', 'read');
       button.dataset.read = id;
+      button.setAttribute('aria-label', `Read about ${about}`);
       button.addEventListener('click', () => this.actions.read?.(id));
       return button;
     };
@@ -581,7 +582,7 @@ export class Journal {
           line.dataset.crew = row.id;
           line.dataset.found = row.found ? '1' : '0';
           line.append(el('span', row.found ? `${row.name}, ${row.job}. ${row.fate}` : `??? ${row.hint}`));
-          if (row.found) line.append(readButton(row.id, 'Read'));
+          if (row.found) line.append(readButton(row.id, row.name));
           box.append(line);
         }
       } else if (question.known.length) {
@@ -593,7 +594,7 @@ export class Journal {
       else if (question.untold) box.append(el('p', 'This part of the story has not been told yet.', 'untold'));
       for (const read of question.reads) {
         const line = el('div', '', 'crew');
-        line.append(el('span', read.label), readButton(read.id, 'Read'));
+        line.append(el('span', read.label), readButton(read.id, read.label));
         box.append(line);
       }
       section.append(box);

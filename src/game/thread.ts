@@ -143,6 +143,7 @@ export function threadPage(save: Pick<SaveData, 'seed' | 'found' | 'made' | 'dif
 
 export const BELL_LINES = {
   toldAll: 'The bell rings once, soft and clear. It has told all it knows.',
+  /** (the game opens the bell's page in place of saying this) */
   choose: 'Ring the watches in order.',
   wrong: 'The bell rings, but nothing answers. Nothing is lost: read the clues again and try once more.',
 };

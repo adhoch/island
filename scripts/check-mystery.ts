@@ -890,7 +890,7 @@ criterion('S37', (problems) => {
     const bellFromStand = distance(BELL.at, PLACES.signalStand.at);
     if (bellFromStand > BELL_NEAR || bellFromStand < PLACE_CLEAR) problems.push(`the bell is ${bellFromStand.toFixed(1)} m from the signal stand (needs ${PLACE_CLEAR} to ${BELL_NEAR} m)`);
     const confession = thing('confession');
-    if (!confession || kindOf(confession) !== 'story' || holdable(confession) || !isThreadThing('confession') || RECIPES.some((recipe) => recipe.inputs.includes('confession'))) problems.push('the confession is not a story thing that cannot be held or joined');
+    if (!confession || kindOf(confession) !== 'story' || holdable(confession) || !isThreadThing('confession') || RECIPES.some((recipe) => recipe.inputs.includes('confession') || recipe.output === 'confession')) problems.push('the confession is not a story thing that cannot be held or joined');
     if (HIDDEN_WEAPONS.length !== 7) problems.push(`${HIDDEN_WEAPONS.length} hidden weapons, not 7`);
     // the walk's hand-over check (S36) picks up the hidden thing farthest from the first stone on seed 1: a crew find
     // there would open its page over the arrow, so something else must lie strictly farther

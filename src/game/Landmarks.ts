@@ -100,7 +100,7 @@ export class Landmarks {
     this.points.set('signalStand', V(x, y, z));
   }
 
-  /** the ship's bell, hung from a beam between two posts and looking out to sea */
+  /** the ship's bell, hung from a beam between two posts on the cliff top */
   private shipBell([x, z]: V2) {
     const y = this.ground(x, z);
     for (const side of [-0.65, 0.65]) {

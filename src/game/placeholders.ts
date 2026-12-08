@@ -299,6 +299,37 @@ function tin() {
   return g;
 }
 
+// ---- what the captain's crew left behind. Only materials another stand-in already uses, so placing one in a new
+// hunt compiles nothing
+
+function cookSpoon() {
+  const g = new THREE.Group();
+  part(g, cyl(0.013, 0.5), mat(WOOD), [0, 0.25, 0]);
+  part(g, cyl(0.03, 0.035, 0.055), mat(WOOD), [0, 0.52, 0]);
+  return g;
+}
+
+function lookoutCap() {
+  const g = new THREE.Group();
+  part(g, cyl(0.1, 0.1, 0.075), mat(RAG, 0.95), [0, 0.09, 0]);
+  part(g, cyl(0.108, 0.045), mat(CREAM, 0.9), [0, 0.022, 0]);
+  return g;
+}
+
+function carpenterMallet() {
+  const g = new THREE.Group();
+  part(g, cyl(0.017, 0.4), mat(WOOD), [0, 0.2, 0]);
+  part(g, box(0.22, 0.1, 0.1), mat(DARK_WOOD), [0, 0.43, 0]);
+  return g;
+}
+
+function boyCup() {
+  const g = new THREE.Group();
+  part(g, cyl(0.045, 0.1, 0.055), mat(STEEL, 0.4, 0.8), [0, 0.05, 0]);
+  part(g, box(0.012, 0.055, 0.04), mat(STEEL, 0.4, 0.8), [0.062, 0.05, 0]);
+  return g;
+}
+
 const BUILDERS: Record<string, () => THREE.Group> = {
   slingshot, sword, trident, boomerang, bow,
   spear, shield, stick, cord, hook, quiver, driftwood, rag,
@@ -307,6 +338,7 @@ const BUILDERS: Record<string, () => THREE.Group> = {
   keyA: () => page(0, 5), keyB: () => page(0, 5), cipherKey: () => page(0, 6), note: () => page(0, 4),
   ring, lens: () => lens(), signalLens: () => lens(true), cutlass, spyglass, bottle, tin,
   logs: () => logs(), rope, plank, handle, hull, paddle, raft, sail,
+  cookSpoon, lookoutCap, carpenterMallet, boyCup,
 };
 
 /** the stand-in for an item id (a plain stick for ids without a builder) */

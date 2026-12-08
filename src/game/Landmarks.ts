@@ -16,6 +16,7 @@ import { KitBuilder, box, cylinder, flat, pbr } from '../world/kit';
 import { LIGHTHOUSE } from '../world/layout';
 import { PLACES, RESTS, type V2 } from './story';
 import { CHEST, MARKS, MOORINGS } from './voyage';
+import { BELL } from './thread';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
@@ -51,6 +52,7 @@ export class Landmarks {
     this.watchRoom(lighthouse);
     for (const mooring of MOORINGS) this.mooringPost(mooring.id, mooring.at);
     this.seaChest('captainChest', CHEST.at);
+    this.shipBell(BELL.at);
     this.paint.transparent = true;
     this.paint.depthWrite = false;
     this.paint.fog = false;
@@ -96,6 +98,22 @@ export class Landmarks {
     this.kit.add(this.brass, cylinder(0.16, 0.16, 0.04, V(x, y + 1.62, z), [Math.PI / 2, 0, 0], 12));
     this.colliders.circle(x, z, 0.6, y - 1, y + 1.7);
     this.points.set('signalStand', V(x, y, z));
+  }
+
+  /** the ship's bell, hung from a beam between two posts and looking out to sea */
+  private shipBell([x, z]: V2) {
+    const y = this.ground(x, z);
+    for (const side of [-0.65, 0.65]) {
+      this.kit.add(this.wood, cylinder(0.07, 0.09, 2.3, V(x + side, y + 1.05, z), [0, 0, 0], 8, 1, 0.8));
+      this.colliders.circle(x + side, z, 0.12, y - 1, y + 2.2);
+    }
+    this.kit.add(this.wood, box(1.6, 0.12, 0.14, V(x, y + 2.12, z), [0, 0, 0], 1));
+    this.kit.add(this.iron, cylinder(0.02, 0.02, 0.22, V(x, y + 1.96, z), [0, 0, 0], 6));
+    this.kit.add(this.brass, cylinder(0.11, 0.24, 0.36, V(x, y + 1.68, z), [0, 0, 0], 12));
+    this.kit.add(this.brass, cylinder(0.25, 0.25, 0.035, V(x, y + 1.5, z), [0, 0, 0], 12));
+    this.kit.add(this.iron, cylinder(0.035, 0.035, 0.12, V(x, y + 1.44, z), [0, 0, 0], 6));
+    this.colliders.circle(x, z, 0.3, y - 1, y + 2.2);
+    this.points.set('bell', V(x, y, z));
   }
 
   /** a lean-to of grey driftwood over a sea locker */

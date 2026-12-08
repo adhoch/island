@@ -19,6 +19,11 @@ import {
   chestCode, decode, distance, encode, entrySigns, entryText, headingToBearing, lockAnswer, lockChoices, pictureClue, pointBearing, pointName, type V2,
 } from '../src/game/story';
 import { ISLETS, LIGHTHOUSE } from '../src/world/layout';
+import { holdable } from '../src/game/items';
+import {
+  BELL, BELL_CHOICES, BELL_LINES, CAPTAIN, CONFESSION, CREW, QUESTIONS, SHIP, bellCode, bellCounts, bellLines, clueLine, crewClue, findPage, isThreadThing, needCrewLine,
+  crewFound, questionsView, ringBell, threadPage, watchOrder,
+} from '../src/game/thread';
 
 const ROOT = join(import.meta.dirname, '..');
 let failed = false;
@@ -116,7 +121,7 @@ criterion('S2', (problems) => {
 
 // ---- S3: every thing obtainable, every recipe makeable, a wrong pair changes nothing, places clear of hide spots
 criterion('S3', (problems) => {
-  const given = new Set([...STEPS.flatMap((step) => step.gives), ...CHEST.gives]);
+  const given = new Set([...STEPS.flatMap((step) => step.gives), ...CHEST.gives, ...BELL.gives]);
   const outputs = new Set(RECIPES.map((recipe) => recipe.output));
   const hidden = new Set(ITEMS.map((item) => item.id));
   for (const made of MADE) if (!given.has(made.id) && !outputs.has(made.id)) problems.push(`${made.id} is neither given by a step nor made by a recipe`);
@@ -787,6 +792,262 @@ criterion('S37', (problems) => {
     if (isSea(-2, 0, 0, 0) !== true || isSea(-0.5, 0, 0, 0) || isSea(-2, 38, 0, 0) || isSea(-2, 0, 1001, 0)) problems.push('isSea is wrong at an edge');
     if (RECIPES.some((recipe) => recipe.inputs.includes('spyglass'))) problems.push('a recipe uses up the spyglass');
     return '(a fresh save) has no raft, no sail and no marks (raftAt null, marks empty, an empty bag); a raft position and marks survive a save and load, a damaged value falls back to none; a mooring gives nothing to a player with no raft; no recipe takes the spyglass';
+  });
+}
+
+// ---- the ship's thread (src/game/thread.ts): the crew's things, the bell's code, the bell's rules, the questions page
+{
+  const crewItems = ITEMS.filter((item) => CREW.some((member) => member.id === item.id));
+  const withCrew = (save: SaveData, count = CREW.length): SaveData => CREW.slice(0, count).reduce((next, member) => collectItem(next, member.id).save, save);
+  const orders: number[][] = [];
+  for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) for (let c = 0; c < 4; c++) for (let d = 0; d < 4; d++) if (new Set([a, b, c, d]).size === 4) orders.push([a, b, c, d]);
+  /** every line of text the thread can show, for the checks on wording */
+  const threadText = (seed: number) => [
+    ...CREW.flatMap((member, index) => [member.name, member.job, member.fate, member.mark, clueLine(seed, index, 'easy'), clueLine(seed, index, 'hard'), findPage(seed, member.id, 'easy')!.text, findPage(seed, member.id, 'hard')!.text]),
+    ...crewItems.flatMap((item) => [item.name, item.blurb, ...item.spots.map((spot) => spot.clue)]),
+    CONFESSION.heading, CONFESSION.title, CONFESSION.text, ...Object.values(BELL_LINES), ...[0, 1, 2, 3].map(needCrewLine),
+    ...QUESTIONS.flatMap((question) => [question.title, question.answer]),
+  ];
+  /** play the keeper's log on from `save` to its end, as playThrough does from a fresh one */
+  const finishLog = (save: SaveData, problems: string[], label: string) => {
+    for (let guard = 0; guard < 100 && !storyDone(save); guard++) {
+      const step = nextStep(save)!;
+      save = meetNeed(save);
+      let outcome = step.kind === 'combine' ? combine(save, 'tornLeft', 'tornRight') : actStep(save, step.id, rightContext(save));
+      if (step.kind === 'marks') outcome = seeMark(save, MARKS.find((mark) => !save.marks.includes(mark.id))!.id, sees(MARKS.find((mark) => !save.marks.includes(mark.id))!.id));
+      else if (!outcome.ok && outcome.message === 'needLens') outcome = { ...combine(save, 'ring', 'lens'), ok: false };
+      else if (!outcome.ok && outcome.message === 'needKey') outcome = { ...combine(save, 'keyA', 'keyB'), ok: false };
+      if (outcome.save === save) {
+        problems.push(`${label}: the log is stuck at step ${step.id} (${outcome.message ?? 'no move'})`);
+        break;
+      }
+      save = outcome.save;
+    }
+    if (!storyDone(save)) problems.push(`${label}: the log did not finish`);
+    return save;
+  };
+
+  // ---- S62: the crew are data, one to a quarter, clear of everything else, and move nothing that was there before
+  criterion('S62', (problems) => {
+    const EARLIER = 17, SPOT_CLEAR = 8, AXIS_CLEAR = 8, PLACE_CLEAR = 6, BELL_NEAR = 40;
+    if (CREW.length !== 4 || ITEMS.length !== EARLIER + CREW.length || ITEMS.slice(EARLIER).map((item) => item.id).join() !== CREW.map((member) => member.id).join()) problems.push('the four crew finds are not the last four hidden things, in the crew\'s order');
+    const baselinePath = join(ROOT, '.claude/workplans/evidence/ship-thread/baseline-spots-17.json');
+    if (!existsSync(baselinePath)) {
+      problems.push(`baseline file missing: ${baselinePath}`);
+      return '';
+    }
+    const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as { ids: string[]; spots: Record<string, Record<string, V2>> };
+    if (ITEMS.slice(0, EARLIER).map((item) => item.id).join() !== baseline.ids.join()) problems.push('the first seventeen hidden things are not the baseline\'s, in order');
+    const seeds = Object.keys(baseline.spots);
+    if (seeds.length !== 200) problems.push(`the baseline holds ${seeds.length} seeds, not 200`);
+    for (const seed of seeds) {
+      const picked = pickSpots(Number(seed));
+      for (const [id, at] of Object.entries(baseline.spots[seed])) if (picked.get(id)?.at.join() !== at.join()) problems.push(`seed ${seed}: ${id} moved from ${at} to ${picked.get(id)?.at}`);
+    }
+    const quarters = new Set<string>();
+    const fixed: { id: string; at: V2 }[] = [
+      ...Object.entries(PLACES).map(([id, place]) => ({ id, at: place.at as V2 })), ...RESTS, ...MOORINGS.map((mooring) => ({ id: mooring.id, at: mooring.at })),
+      ...MARKS.filter((mark) => mark.kind === 'near').map((mark) => ({ id: mark.id, at: mark.at })), { id: 'the chest', at: CHEST.at }, { id: 'the bell', at: BELL.at },
+    ];
+    let spotClear = Infinity, placeClear = Infinity, axisClear = Infinity, spotCount = 0;
+    for (const member of CREW) {
+      const item = ITEMS.find((entry) => entry.id === member.id);
+      if (!member.name || !member.job || !member.fate) problems.push(`${member.id} lacks a name, a job or a fate`);
+      if (!item) {
+        problems.push(`${member.id} is not a hidden thing`);
+        continue;
+      }
+      if (kindOf(item) !== 'story' || holdable(item)) problems.push(`${item.id} is not a story thing, or can be held`);
+      if (RECIPES.some((recipe) => recipe.inputs.includes(item.id) || recipe.output === item.id)) problems.push(`${item.id} is in a recipe`);
+      if (!isThreadThing(item.id)) problems.push(`${item.id} is not marked as a thread thing`);
+      if (item.spots.length < 2) problems.push(`${item.id} has ${item.spots.length} spots (needs 2)`);
+      const own = new Set(item.spots.map((spot) => `${Math.sign(spot.at[0])},${Math.sign(spot.at[1])}`));
+      if (own.size !== 1) problems.push(`${item.id}'s spots are not all in one quarter`);
+      for (const quarter of own) quarters.add(quarter);
+      for (const spot of item.spots) {
+        spotCount++;
+        const axis = Math.min(Math.abs(spot.at[0]), Math.abs(spot.at[1]));
+        axisClear = Math.min(axisClear, axis);
+        if (axis < AXIS_CLEAR) problems.push(`${item.id} spot ${spot.at} is ${axis} m from an axis (needs ${AXIS_CLEAR} m)`);
+        for (const other of ITEMS.filter((entry) => entry.id !== item.id)) {
+          for (const otherSpot of other.spots) {
+            const d = distance(spot.at as V2, otherSpot.at as V2);
+            spotClear = Math.min(spotClear, d);
+            if (d < SPOT_CLEAR) problems.push(`${item.id} spot ${spot.at} is ${d.toFixed(1)} m from a ${other.id} spot (needs ${SPOT_CLEAR} m)`);
+          }
+        }
+        for (const place of fixed) {
+          const d = distance(spot.at as V2, place.at);
+          placeClear = Math.min(placeClear, d);
+          if (d < PLACE_CLEAR) problems.push(`${item.id} spot ${spot.at} is ${d.toFixed(1)} m from ${place.id} (needs ${PLACE_CLEAR} m)`);
+        }
+      }
+      const collected = collectItem({ ...start('easy'), equipped: 'sword', found: ['sword'] }, item.id).save;
+      if (collected.equipped !== 'sword') problems.push(`picking up ${item.id} changed what is in the hand`);
+    }
+    if (quarters.size !== 4) problems.push(`the crew's things lie in ${quarters.size} quarters of the island, not four`);
+    for (const item of ITEMS) for (const spot of item.spots) if (distance(BELL.at, spot.at as V2) < PLACE_CLEAR) problems.push(`the bell is under ${PLACE_CLEAR} m from a ${item.id} spot`);
+    const bellFromStand = distance(BELL.at, PLACES.signalStand.at);
+    if (bellFromStand > BELL_NEAR || bellFromStand < PLACE_CLEAR) problems.push(`the bell is ${bellFromStand.toFixed(1)} m from the signal stand (needs ${PLACE_CLEAR} to ${BELL_NEAR} m)`);
+    const confession = thing('confession');
+    if (!confession || kindOf(confession) !== 'story' || holdable(confession) || !isThreadThing('confession') || RECIPES.some((recipe) => recipe.inputs.includes('confession'))) problems.push('the confession is not a story thing that cannot be held or joined');
+    if (HIDDEN_WEAPONS.length !== 7) problems.push(`${HIDDEN_WEAPONS.length} hidden weapons, not 7`);
+    // the walk's hand-over check (S36) picks up the hidden thing farthest from the first stone on seed 1: a crew find
+    // there would open its page over the arrow, so something else must lie strictly farther
+    const first = pickSpots(1);
+    const far = (id: string) => distance(PLACES.stone1.at, first.get(id)!.at as V2);
+    const farthestCrew = Math.max(...CREW.map((member) => far(member.id)));
+    const farthestOther = Math.max(...ITEMS.slice(0, EARLIER).map((item) => far(item.id)));
+    if (farthestOther <= farthestCrew) problems.push(`seed 1: a crew find is the hidden thing farthest from the first stone (${farthestCrew.toFixed(0)} m against ${farthestOther.toFixed(0)} m)`);
+    return `${CREW.length} crew finds appended after ${EARLIER} things (kind story, not holdable, in no recipe), ${spotCount} spots, one quarter each and ${quarters.size} quarters; nearest other thing's spot ${spotClear.toFixed(1)} m (needs ${SPOT_CLEAR}), nearest fixed place ${placeClear.toFixed(1)} m (needs ${PLACE_CLEAR}), nearest axis ${axisClear} m (needs ${AXIS_CLEAR}); the bell is ${bellFromStand.toFixed(1)} m from the signal stand (at most ${BELL_NEAR}); the first ${EARLIER} things' spots equal the baseline for ${seeds.length} seeds; ${HIDDEN_WEAPONS.length} weapons; seed 1: farthest crew find ${farthestCrew.toFixed(0)} m from the first stone, farthest other thing ${farthestOther.toFixed(0)} m`;
+  });
+
+  // ---- S63: the bell's code is fair on every seed, and each difficulty's clues give it
+  criterion('S63', (problems) => {
+    const SEEDS = 200, MIN_CODES = 20;
+    const FRIGHTENING = ['dead', 'died', 'die', 'death', 'drown', 'drowned', 'blood', 'kill', 'killed', 'ghost', 'corpse', 'grave', 'murder', 'scream', 'monster', 'bones', 'skeleton'];
+    const codes = new Set<string>();
+    let mostSentences = 0;
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      const order = watchOrder(seed), counts = bellCounts(seed), code = bellCode(seed);
+      if ([...order].sort().join() !== '0,1,2,3') problems.push(`seed ${seed}: the watch order ${order} is not the four crew`);
+      if ([...counts].sort().join() !== '1,2,3,4') problems.push(`seed ${seed}: the bell counts ${counts} are not 1 to 4, each once`);
+      if (code.join() !== order.map((member) => counts[member]).join()) problems.push(`seed ${seed}: the code is not the counts in watch order`);
+      if (code.join() === '1,2,3,4') problems.push(`seed ${seed}: the code is 1-2-3-4`);
+      if ([...code].sort().join() !== [...BELL_CHOICES].sort().join()) problems.push(`seed ${seed}: the code cannot be set with the bell's buttons`);
+      codes.add(code.join(''));
+      // Hard: three name whom they woke and one woke nobody; exactly one of the 24 orders fits, and it is the dealt one
+      const clues = CREW.map((_, member) => crewClue(seed, member));
+      if (clues.filter((clue) => clue.woke === null).length !== 1) problems.push(`seed ${seed}: not exactly one clue ends at morning`);
+      const fitting = orders.filter((candidate) => candidate.every((member, watch) => clues[member].woke === (candidate[watch + 1] ?? null)));
+      if (fitting.length !== 1 || fitting[0].join() !== order.join()) problems.push(`seed ${seed}: ${fitting.length} of ${orders.length} orders fit Hard's clues`);
+      else if (fitting[0].map((member) => clues[member].bells).join() !== code.join()) problems.push(`seed ${seed}: Hard's clues do not give the code`);
+      CREW.forEach((member, index) => {
+        const clue = clues[index];
+        const easy = clueLine(seed, index, 'easy'), hard = clueLine(seed, index, 'hard');
+        const ordinal = ['first', 'second', 'third', 'fourth'][clue.watch - 1];
+        if (!easy.includes(`${ordinal} watch`) || !new RegExp(`\\b${clue.bells} bells?\\b`).test(easy)) problems.push(`seed ${seed}: ${member.id}'s Easy clue does not state its watch and bells: ${easy}`);
+        if (!new RegExp(`\\b${clue.bells} bells?\\b`).test(hard) || /watch/.test(hard) || !hard.includes(clue.woke === null ? 'morning' : CREW[clue.woke].name)) problems.push(`seed ${seed}: ${member.id}'s Hard clue is wrong: ${hard}`);
+        for (const difficulty of ['easy', 'hard'] as const) {
+          const page = findPage(seed, member.id, difficulty)!;
+          if (!page.text.includes(clueLine(seed, index, difficulty).slice(0, -1)) || !page.text.includes(member.name) || !page.title || !page.heading) problems.push(`seed ${seed}: ${member.id}'s ${difficulty} page lacks its clue, name or title`);
+        }
+        const sentences = (findPage(seed, member.id, 'easy')!.text.match(/[.!?]"?(\s|$)/g) ?? []).length;
+        mostSentences = Math.max(mostSentences, sentences);
+        if (sentences > 2) problems.push(`seed ${seed}: ${member.id}'s Easy page is ${sentences} sentences`);
+      });
+      const easyLines = bellLines({ ...withCrew(start('easy')), seed }), hardLines = bellLines({ ...withCrew(start('hard')), seed });
+      if (easyLines.length !== 4 || easyLines.some((line, watch) => !line.includes(CREW[order[watch]].name) || !new RegExp(`\\b${code[watch]} bells?\\b`).test(line))) problems.push(`seed ${seed}: Easy's bell page does not show the order to copy`);
+      if (hardLines.length !== 4 || hardLines.some((line, index) => !line.includes(clueLine(seed, index, 'hard').slice(0, -1)))) problems.push(`seed ${seed}: Hard's bell page does not show the four clues`);
+    }
+    if (codes.size < MIN_CODES) problems.push(`only ${codes.size} different codes over ${SEEDS} seeds (needs ${MIN_CODES})`);
+    const frightening = threadText(1).filter((text) => FRIGHTENING.some((word) => new RegExp(`\\b${word}\\b`, 'i').test(text)));
+    for (const text of frightening) problems.push(`a frightening word in: ${text}`);
+    return `${SEEDS} seeds: the watch order is a permutation of the ${CREW.length} crew, the bell counts are 1 to 4 each once, no code is 1-2-3-4, ${codes.size} different codes (needs ${MIN_CODES}); Hard's clues (three woke someone, one woke nobody) fit exactly 1 of ${orders.length} orders, the dealt one, on every seed; Easy's clue states its watch and bells; Easy find pages are at most ${mostSentences} sentences (limit 2); none of ${threadText(1).length} lines of thread text holds one of ${FRIGHTENING.length} frightening words`;
+  });
+
+  // ---- S64: the bell refuses without loss, gives the confession once, and never touches the keeper's log
+  criterion('S64', (problems) => {
+    const lines: string[] = [];
+    for (const difficulty of ['easy', 'hard'] as const) {
+      const fresh = start(difficulty);
+      const code = bellCode(fresh.seed);
+      for (let known = 0; known < CREW.length; known++) {
+        const save = withCrew(fresh, known);
+        for (const attempt of [undefined, code]) {
+          const outcome = ringBell(save, attempt);
+          if (outcome.save !== save || outcome.ok || outcome.choose || outcome.line !== needCrewLine(known) || outcome.gave.length) problems.push(`${difficulty}: with ${known} finds the bell did not refuse with its line`);
+        }
+        if (known && !needCrewLine(known).includes(`${known} of the 4`)) problems.push(`the line for ${known} finds does not say how many are known`);
+      }
+      if (new Set([0, 1, 2, 3].map(needCrewLine)).size !== 4) problems.push('the lines for 0 to 3 finds are not all different');
+      const ready = withCrew(fresh);
+      const ask = ringBell(ready);
+      if (ask.save !== ready || ask.ok || !ask.choose || ask.line !== BELL_LINES.choose) problems.push(`${difficulty}: with four finds the bell did not ask for the watches`);
+      let wrongs = 0;
+      for (const candidate of orders) {
+        const attempt = candidate.map((value) => value + 1);
+        if (attempt.join() === code.join()) continue;
+        wrongs++;
+        const outcome = ringBell(ready, attempt);
+        if (outcome.save !== ready || outcome.ok || outcome.choose || outcome.line !== BELL_LINES.wrong) problems.push(`${difficulty}: the wrong order ${attempt} was not refused with its own line`);
+      }
+      for (const attempt of [[], code.slice(0, 3), [...code, 1]]) if (ringBell(ready, attempt).save !== ready) problems.push(`${difficulty}: a code of ${attempt.length} bells changed the save`);
+      const rung = ringBell(ready, code);
+      if (!rung.ok || rung.gave.join() !== 'confession' || rung.save.made.filter((id) => id === 'confession').length !== 1 || rung.save.step !== ready.step) problems.push(`${difficulty}: the right order did not give the confession once and leave the step alone`);
+      const { made: _made, ...restBefore } = ready;
+      const { made: _madeAfter, ...restAfter } = rung.save;
+      if (JSON.stringify(restBefore) !== JSON.stringify(restAfter)) problems.push(`${difficulty}: ringing the right order changed more than the bag`);
+      for (const attempt of [undefined, code]) {
+        const again = ringBell(rung.save, attempt);
+        if (again.save !== rung.save || again.ok || again.line !== BELL_LINES.toldAll) problems.push(`${difficulty}: a second ring gave something or did not say the bell has told all`);
+      }
+      if (!has(rung.save).includes('confession') || has(rung.save).filter((id) => holdable(thing(id)!)).length) problems.push(`${difficulty}: the confession is not in the bag, or something can be held`);
+      // the log, played to its end: with the thread untouched (S2 does this too), with it finished first, and finished last
+      const untouched = finishLog(fresh, problems, `${difficulty}, thread untouched`);
+      if (crewFound(untouched) || untouched.made.includes('confession')) problems.push(`${difficulty}: the log gave a thread thing`);
+      const first = finishLog(rung.save, problems, `${difficulty}, thread finished first`);
+      if (first.step !== untouched.step || !first.made.includes('confession')) problems.push(`${difficulty}: the log ends differently with the thread finished first`);
+      const last = ringBell(withCrew(untouched), bellCode(untouched.seed));
+      if (!last.ok || last.save.step !== untouched.step) problems.push(`${difficulty}: the thread cannot be finished after the log`);
+      // every thread page the player has can be read again; none before it is had
+      if (threadPage(ready, 'confession') || threadPage(fresh, CREW[0].id) || threadPage(rung.save, 'confession') !== CONFESSION || CREW.some((member) => !threadPage(rung.save, member.id))) problems.push(`${difficulty}: a thread page is readable too early, or not readable once had`);
+      lines.push(`${difficulty}: 0 to 3 finds refuse with the same save and a line saying how many are known; four finds ask for the watches; all ${wrongs} wrong orders refuse with the same save and "${BELL_LINES.wrong}"; the right order (${code.join('-')}) adds the confession once, step unchanged; a second ring gives nothing ("${BELL_LINES.toldAll}"); the log finishes at step ${untouched.step} with the thread untouched, finished first, and finished after`);
+    }
+    return lines.join('. ');
+  });
+
+  // ---- S65: the questions page is data: what is asked, what is known so far, what is answered
+  criterion('S65', (problems) => {
+    if (QUESTIONS.length !== 3 || QUESTIONS.map((question) => question.id).join() !== 'gifts,ship,coat') problems.push(`the questions are ${QUESTIONS.map((question) => question.id)}, not gifts, ship, coat`);
+    const fresh = start('easy');
+    const atStart = questionsView(fresh);
+    if (atStart.length !== 1 || atStart[0].id !== 'gifts' || atStart[0].answered || atStart[0].answer !== null) problems.push('a fresh save does not show one open question, the gifts');
+    // the first question, along the whole log
+    const trail = playThrough('easy', problems);
+    const shelterDone = STEPS.findIndex((step) => step.id === 'shelter') + 1;
+    let facts = 0;
+    for (const save of trail) {
+      const view = questionsView(save);
+      const gifts = view.find((question) => question.id === 'gifts')!;
+      if (view.length !== 1 || !gifts) problems.push(`step ${save.step}: the log alone shows ${view.length} questions`);
+      if (gifts.answered !== save.step >= shelterDone || (gifts.answer !== null) !== gifts.answered) problems.push(`step ${save.step}: the gifts question is ${gifts.answered ? '' : 'not '}answered`);
+      if (gifts.known.length < facts) problems.push(`step ${save.step}: a known fact was lost`);
+      facts = gifts.known.length;
+    }
+    if (facts < 2) problems.push(`the log adds only ${facts} facts to the first question`);
+    // the ship's question: one fact for each find, in any order of finding
+    for (let known = 1; known <= CREW.length; known++) {
+      const found = [...CREW].reverse().slice(0, known);
+      const save = found.reduce((next, member) => collectItem(next, member.id).save, fresh);
+      const ship = questionsView(save).find((question) => question.id === 'ship');
+      if (!ship || ship.answered || ship.answer !== null || ship.known.length !== known) problems.push(`${known} finds: the ship's question does not show ${known} facts, unanswered`);
+      else {
+        if (ship.crew?.filter((row) => row.found).length !== known || ship.crew.length !== CREW.length) problems.push(`${known} finds: the crew rows do not show ${known} of ${CREW.length}`);
+        if (found.some((member) => !ship.known.some((fact) => fact.includes(member.name) && fact.includes(member.fate)))) problems.push(`${known} finds: a found sailor's fate is not told`);
+        if (ship.crew?.some((row) => !row.found && !row.hint)) problems.push(`${known} finds: a sailor still hidden has no hint`);
+        if (ship.reads.length) problems.push(`${known} finds: the confession is offered before the bell`);
+      }
+      if (questionsView(save).some((question) => question.id === 'coat')) problems.push(`${known} finds: the third question shows before the bell`);
+    }
+    const told = ringBell(withCrew(fresh), bellCode(fresh.seed)).save;
+    const everything = finishLog(told, problems, 'questions');
+    for (const [label, save] of [['after the bell', told], ['with the log finished too', everything], ['a hand-made save with the confession and no finds', { ...fresh, made: ['confession'] }]] as [string, SaveData][]) {
+      const view = questionsView(save);
+      const ship = view.find((question) => question.id === 'ship'), coat = view.find((question) => question.id === 'coat');
+      if (!ship?.answered || !ship.answer) problems.push(`${label}: the ship's question is not answered`);
+      else {
+        for (const name of [CAPTAIN, SHIP.replace(/^the /, ''), 'seal coat', ...CREW.map((member) => member.name)]) if (!ship.answer.includes(name)) problems.push(`${label}: the answer does not name ${name}`);
+        if (ship.reads.map((read) => read.id).join() !== 'confession') problems.push(`${label}: the confession cannot be read again`);
+      }
+      if (!coat || coat.answered || coat.answer !== null || !coat.untold) problems.push(`${label}: the third question is not open and marked as not yet told`);
+    }
+    if (!CONFESSION.text.includes(CAPTAIN) || !CONFESSION.text.includes(SHIP) || !CONFESSION.text.includes('seal coat') || !/must go back/.test(CONFESSION.text)) problems.push('the confession does not name the captain, the ship and the coat, or say it must go back');
+    // nothing on the page gives a code away: no figure and no word for a watch or a count
+    const NUMBER_WORDS = /\d|\b(one|two|three|four|first|second|third|fourth|once|twice)\b/i;
+    const shown = [...QUESTIONS.flatMap((question) => [question.title, question.answer, ...question.known(everything)]), ...CREW.map((member) => member.fate), ...CREW.map((member) => member.job)];
+    for (const text of shown) if (NUMBER_WORDS.test(text)) problems.push(`a number in the questions page's text: ${text}`);
+    return `${QUESTIONS.length} questions (${QUESTIONS.map((question) => question.id).join(', ')}); a fresh save shows one, open; the first gains ${facts} facts along the log and is answered once the shelter step (${shelterDone}) is done; each crew find adds one fact to the ship's question (1 to ${CREW.length} checked); the bell's answer names ${CAPTAIN}, ${SHIP}, the seal coat and all ${CREW.length} crew (five names) and lets the confession be read again; the third question opens then, is never answered and is marked as not yet told, also on a hand-made save with the confession and no finds; ${shown.length} lines of question and fate text hold no figure and no number word`;
   });
 }
 

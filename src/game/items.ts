@@ -258,6 +258,54 @@ export const ITEMS: ItemDef[] = [
       { at: [-400, 330], clue: 'At the edge of the fishing village.' },
     ],
   },
+  // what the captain's crew left behind, one in each quarter of the island (thread.ts tells whose each was)
+  {
+    id: 'cookSpoon',
+    name: "Cook's Spoon",
+    blurb: 'A long wooden spoon with a name cut into the handle.',
+    kind: 'story',
+    grip: HELD,
+    spots: [
+      { at: [222, -32], clue: 'On the trail, just before the waterfall pool.' },
+      { at: [146, -14], clue: 'On the path that climbs beside the falls.' },
+    ],
+  },
+  {
+    id: 'lookoutCap',
+    name: "Lookout's Cap",
+    blurb: 'A grey wool cap with a name sewn inside.',
+    kind: 'story',
+    grip: HELD,
+    spots: [
+      { at: [-175, -150], clue: 'Where the plateau trail ends, high on the hill.' },
+      { at: [-372, -222], clue: 'On a bend of the path up to the lighthouse.' },
+      { at: [-360, -50], clue: 'On the long trail north of the village, deep in the jungle.' },
+    ],
+  },
+  {
+    id: 'carpenterMallet',
+    name: "Carpenter's Mallet",
+    blurb: 'A heavy wooden mallet with a name burned into its head.',
+    kind: 'story',
+    grip: HELD,
+    spots: [
+      { at: [-426, 156], clue: 'On the trail that leaves the village for the lighthouse.' },
+      { at: [-410, 110], clue: 'In the jungle north of the village, on the trail.' },
+      { at: [-240, 388], clue: 'On the south shore, east of the village.' },
+    ],
+  },
+  {
+    id: 'boyCup',
+    name: 'Tin Cup',
+    blurb: 'A dented tin cup with a name scratched on the bottom.',
+    kind: 'story',
+    grip: HELD,
+    spots: [
+      { at: [173, 36], clue: 'At the foot of the cliff, south of the waterfall pool.' },
+      { at: [188, 16], clue: 'On the path south of the waterfall pool.' },
+      { at: [450, 400], clue: 'At the far east end of the south shore trail.' },
+    ],
+  },
 ];
 
 /** things with no hiding place: made by combining, or given by the keeper's log (see story.ts) */
@@ -282,6 +330,7 @@ export const MADE: Thing[] = [
   { id: 'paddle', name: 'Paddle', blurb: 'A plank on a long handle, for pushing a raft along.', kind: 'part', grip: HELD },
   { id: 'raft', name: 'Raft', blurb: 'Your own raft. It waits in the water by the nearest mooring post.', kind: 'part', grip: HELD },
   { id: 'sail', name: 'Sail', blurb: "The captain's old sail. With it up, the raft goes much faster.", kind: 'part', grip: HELD },
+  { id: 'confession', name: "Captain's Confession", blurb: "What the ship's bell was keeping: the captain's own words.", kind: 'story', grip: HELD },
 ];
 
 export const RECIPES: Recipe[] = [

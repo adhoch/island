@@ -9,6 +9,7 @@
 import type { Thing } from './items';
 import type { Difficulty } from './Save';
 import { POINTS_16, SIGNS, signPath, type PictureClue } from './story';
+import type { QuestionView } from './thread';
 
 export interface JournalEntry {
   def: Thing;
@@ -41,10 +42,11 @@ export interface MarkView {
 /**
  * A chest's lock. `choices` are the buttons in the order they are laid out, `slots` how many must be tapped. Signs:
  * `letters` shows each sign's letter on its button (Hard: the stone's half of the key); `answer` is drawn above to
- * be copied (Easy). Marks: `pictures` gives each choice its picture and, on Easy, the place it stands for.
+ * be copied (Easy). Marks: `pictures` gives each choice its picture and, on Easy, the place it stands for. The ship's
+ * bell: each choice is a number of bells to ring, and `lines` are what the crew's things say, shown above the slots.
  */
 export interface LockView {
-  kind: 'signs' | 'marks';
+  kind: 'signs' | 'marks' | 'bell';
   title: string;
   sub: string;
   choices: number[];
@@ -52,6 +54,7 @@ export interface LockView {
   letters: boolean;
   answer: number[] | null;
   pictures: { picture: string[]; label: string | null }[] | null;
+  lines?: string[];
 }
 
 /** everything the bag shows besides the weapons */
@@ -65,6 +68,8 @@ export interface JournalMore {
   key: number[] | null;
   /** the captain's marks, once his letter is read: a hint for each, and its picture and name once it is seen */
   marks: MarkView[] | null;
+  /** what is still unexplained, and what is known so far about each (thread.ts) */
+  questions?: QuestionView[];
 }
 
 export interface JournalActions {
@@ -74,6 +79,8 @@ export interface JournalActions {
   closed(): void;
   combine?(a: string, b: string): void;
   setDifficulty?(difficulty: Difficulty): void;
+  /** read again the page of a thing shown on the questions page */
+  read?(id: string): void;
 }
 
 const CSS = `
@@ -121,6 +128,20 @@ const CSS = `
     #hunt .page.lock p.sub { margin-bottom: 4px; font-size: 14px; }
     #hunt .lock .signs { margin: 2px 0; }
   }
+  #hunt .lock .lines { margin: 0 0 6px; padding-left: 20px; }
+  #hunt .page[data-lock="bell"] .choices button { min-width: 56px; min-height: 56px; }
+  #hunt .page[data-lock="bell"] .choices b { display: block; font-size: 22px; }
+  #hunt .page[data-lock="bell"] .slots b { font-size: 20px; }
+  #hunt .questions .question { padding: 10px 0; border-top: 1px solid rgba(42, 28, 16, 0.14); }
+  #hunt .questions h3 { margin: 0 0 4px; font-size: 17px; }
+  #hunt .questions h3 span { margin-left: 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #d6402f; }
+  #hunt .questions [data-state="answered"] h3 span { color: #2f6b3a; }
+  #hunt .questions p { margin: 4px 0; }
+  #hunt .questions ul { margin: 4px 0; padding-left: 22px; }
+  #hunt .questions .crew { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+  #hunt .questions .crew span { flex: 1; }
+  #hunt .questions .crew[data-found="0"] span { opacity: 0.7; }
+  #hunt .questions button.read { flex: 0 0 auto; min-width: 72px; min-height: 48px; padding: 0 14px; border-radius: 12px; border: 0; background: #2a1c10; color: #f6efe2; font: 600 15px/1 inherit; }
   #hunt .page h2:first-child { margin-top: 0; font-size: 24px; }
   #hunt .page p.sub { margin: 0 0 12px; opacity: 0.7; }
   #hunt .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
@@ -257,6 +278,8 @@ export class Journal {
   private shown = true;
   /** the page shows the lamp dial, a new page of the log, or a lock: not the bag */
   private dialing = false;
+  /** the heading over the page being read, for the test harness */
+  heading = '';
   reading = false;
   locking = false;
   private last: { entries: JournalEntry[]; finder: boolean; touch: boolean; more?: JournalMore } | null = null;
@@ -503,6 +526,7 @@ export class Journal {
         // the newest entry first: it says where to go next
         [...more.log].reverse().forEach((entry) => parts.push(entryBox(entry)));
       }
+      if (more.questions?.length) parts.push(this.questionsPart(more.questions));
       if (more.marks) {
         const seen = more.marks.filter((mark) => mark.seen).length;
         const section = el('div', '', 'marks');
@@ -530,6 +554,51 @@ export class Journal {
     const top = this.page.scrollTop;
     this.page.replaceChildren(...parts);
     this.page.scrollTop = top;
+  }
+
+  /** what is still unexplained: each question, what is known so far, and the things that can be read again */
+  private questionsPart(questions: QuestionView[]) {
+    const section = el('div', '', 'questions');
+    section.append(el('h2', 'Questions'), el('p', 'What is still a mystery on this island, and what you know so far.', 'sub'));
+    const readButton = (id: string, label: string) => {
+      const button = el('button', label, 'read');
+      button.dataset.read = id;
+      button.addEventListener('click', () => this.actions.read?.(id));
+      return button;
+    };
+    for (const question of questions) {
+      const box = el('div', '', 'question');
+      box.dataset.question = question.id;
+      box.dataset.state = question.answered ? 'answered' : question.untold ? 'untold' : 'open';
+      const title = el('h3', question.title);
+      title.append(el('span', question.answered ? 'Answered' : 'Still a mystery'));
+      box.append(title);
+      if (question.crew) {
+        const found = question.crew.filter((row) => row.found).length;
+        box.append(el('p', `You have found what ${found} of ${question.crew.length} of the crew left behind.`));
+        for (const row of question.crew) {
+          const line = el('div', '', 'crew');
+          line.dataset.crew = row.id;
+          line.dataset.found = row.found ? '1' : '0';
+          line.append(el('span', row.found ? `${row.name}, ${row.job}. ${row.fate}` : `??? ${row.hint}`));
+          if (row.found) line.append(readButton(row.id, 'Read'));
+          box.append(line);
+        }
+      } else if (question.known.length) {
+        const list = el('ul');
+        for (const fact of question.known) list.append(el('li', fact));
+        box.append(list);
+      }
+      if (question.answer) box.append(el('p', question.answer, 'answer'));
+      else if (question.untold) box.append(el('p', 'This part of the story has not been told yet.', 'untold'));
+      for (const read of question.reads) {
+        const line = el('div', '', 'crew');
+        line.append(el('span', read.label), readButton(read.id, 'Read'));
+        box.append(line);
+      }
+      section.append(box);
+    }
+    return section;
   }
 
   /**
@@ -565,25 +634,30 @@ export class Journal {
     this.page.scrollTop = 0;
   }
 
-  /** a page of the keeper's log, put in front of the player the moment it is earned; it stays until it is closed */
-  openPage(entry: LogEntry) {
+  /**
+   * A page put in front of the player the moment it is earned; it stays until it is closed. A page of the keeper's
+   * log unless `heading` says what else it is.
+   */
+  openPage(entry: LogEntry, heading = "A new page in the keeper's log") {
     this.openOn('page');
+    this.heading = heading;
     const row = el('div', '', 'row');
     const close = el('button', 'Back to the island');
     close.addEventListener('click', () => this.toggle(false));
     row.append(close);
-    this.page.replaceChildren(el('h2', "A new page in the keeper's log"), entryBox(entry), row);
+    this.page.replaceChildren(el('h2', heading), entryBox(entry), row);
     this.page.scrollTop = 0;
   }
 
   /**
-   * A chest's lock: tap the choices in order to fill the slots. `pick` gets what was set once the last slot is full.
-   * Closing it half set keeps nothing.
+   * A chest's lock, or the ship's bell: tap the choices in order to fill the slots. `pick` gets what was set once
+   * the last slot is full; `tapped` hears each tap as it is made. Closing it half set keeps nothing.
    */
-  openLock(lock: LockView, pick: (code: number[]) => void) {
+  openLock(lock: LockView, pick: (code: number[]) => void, tapped?: (choice: number) => void) {
     this.openOn('lock');
+    this.page.dataset.lock = lock.kind;
     const code: number[] = [];
-    const face = (choice: number) => (lock.pictures ? markPicture(lock.pictures[choice].picture) : signDrawing(choice));
+    const face = (choice: number) => (lock.kind === 'bell' ? el('b', String(choice)) : lock.pictures ? markPicture(lock.pictures[choice].picture) : signDrawing(choice));
     const slots = el('div', '', 'slots');
     const choices = el('div', '', 'choices');
     const fill = () => {
@@ -598,11 +672,12 @@ export class Journal {
       const button = el('button');
       button.dataset.lock = String(choice);
       button.append(face(choice));
-      const label = lock.pictures ? lock.pictures[choice].label : lock.letters ? String.fromCharCode(65 + choice) : null;
+      const label = lock.kind === 'bell' ? (choice === 1 ? 'bell' : 'bells') : lock.pictures ? lock.pictures[choice].label : lock.letters ? String.fromCharCode(65 + choice) : null;
       if (label) button.append(label);
       button.addEventListener('click', () => {
         code.push(choice);
         fill();
+        tapped?.(choice);
         if (code.length < lock.slots) return;
         this.toggle(false);
         pick(code);
@@ -621,6 +696,11 @@ export class Journal {
     row.append(again, close);
     const parts: Node[] = [el('h2', lock.title), el('p', lock.sub, 'sub')];
     if (lock.answer) parts.push(signRow(lock.answer));
+    if (lock.lines) {
+      const lines = el('ul', '', 'lines');
+      for (const line of lock.lines) lines.append(el('li', line));
+      parts.push(lines);
+    }
     parts.push(slots, choices, row);
     this.page.replaceChildren(...parts);
     this.page.scrollTop = 0;

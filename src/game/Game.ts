@@ -23,6 +23,7 @@ import type { TimeOfDay } from '../sky/TimeOfDay';
 import type { Sky } from '../sky/Sky';
 import type { Lighthouse } from '../world/Lighthouse';
 import { ITEMS, MADE, HIDDEN_WEAPONS, has, holdable, kindOf, pickSpots, thing, type ItemDef, type HideSpot, type Thing } from './items';
+import { BELL_CHOICES, bellLines, isCrewFind, isThreadThing, questionsView, ringBell, threadPage, type ThreadPage } from './thread';
 import { buildPlaceholder } from './placeholders';
 import { Journal, type JournalEntry, type LockView, type LogEntry } from './Journal';
 import { Compass } from './Compass';
@@ -104,6 +105,7 @@ type Target =
   | { kind: 'item'; pickup: Pickup; prompt: string; distance: number }
   | { kind: 'step'; step: StoryStep; prompt: string; distance: number }
   | { kind: 'rest'; prompt: string; distance: number }
+  | { kind: 'bell'; prompt: string; distance: number }
   | { kind: 'board'; prompt: string; distance: number }
   | { kind: 'mooring'; mooring: Mooring; prompt: string; distance: number }
   | { kind: 'stepOff'; prompt: string; distance: number };
@@ -145,6 +147,8 @@ export class Game {
   private held: THREE.Group | null = null;
   private journal: Journal;
   private beepIn = 0;
+  /** bell strokes asked of the sound so far, counted whether or not anything can be heard (for the test harness) */
+  private strokes = 0;
   private fwd = new THREE.Vector3();
   private ringMat: THREE.MeshBasicNodeMaterial;
   private shaftMat: THREE.MeshBasicNodeMaterial;
@@ -174,6 +178,7 @@ export class Game {
       closed: () => undefined,
       combine: (a, b) => this.join(a, b),
       setDifficulty: (difficulty) => this.setDifficulty(difficulty),
+      read: (id) => this.read(id),
     });
     this.save = loadSave();
     // an item that no longer exists (the list was edited) is simply forgotten; made and used things are left alone
@@ -321,6 +326,9 @@ export class Game {
       const distance = this.reach(at);
       if (closer(distance) && Math.abs(p.y - at.y) <= LEVEL) best = { kind: 'rest', prompt: this.d.tod.night > 0.5 ? 'Rest until sunrise' : 'Rest until nightfall', distance };
     }
+    const bell = this.landmarks.points.get('bell')!;
+    const bellDistance = this.reach(bell);
+    if (closer(bellDistance) && Math.abs(p.y - bell.y) <= LEVEL) best = { kind: 'bell', prompt: "Ring the ship's bell", distance: bellDistance };
     for (const mooring of MOORINGS) {
       const distance = this.reach(this.landmarks.points.get(mooring.id)!);
       if (closer(distance)) best = { kind: 'mooring', mooring, prompt: has(this.save).includes('raft') ? 'Call your raft to this post' : 'Look at the mooring post', distance };
@@ -336,6 +344,7 @@ export class Game {
   private use(target: Target, facing: number) {
     if (target.kind === 'item') this.collect(target.pickup);
     else if (target.kind === 'rest') this.rest();
+    else if (target.kind === 'bell') this.ring();
     else if (target.kind === 'board') this.board();
     else if (target.kind === 'stepOff') this.stepOff();
     else if (target.kind === 'mooring') this.callRaft(target.mooring);
@@ -385,6 +394,10 @@ export class Game {
       markCells: Object.fromEntries(this.landmarks.cells),
       marksLit: this.marksLit,
       captainChest: at(this.landmarks.points.get('captainChest')!),
+      /** the ship's bell: where it stands, the strokes rung so far, and the heading of the page being read */
+      bell: at(this.landmarks.points.get('bell')!),
+      strokes: this.strokes,
+      heading: this.journal.reading ? this.journal.heading : '',
     };
   }
 
@@ -494,6 +507,14 @@ export class Game {
     this.world.remove(p.group);
     this.pickups = this.pickups.filter((q) => q !== p);
     this.equip(this.save.equipped, false);
+    const page = isCrewFind(p.def.id) ? threadPage(this.save, p.def.id) : null;
+    if (page) {
+      // something the crew left: its page opens to be read, as a page of the log does
+      this.fanfare();
+      this.changed();
+      this.openThreadPage(page);
+      return;
+    }
     if (kindOf(p.def) === 'weapon') this.journal.celebrate(p.def.name, HIDDEN_WEAPONS.filter((weapon) => !this.save.found.includes(weapon.id)).length);
     else this.journal.announce(`You found the ${p.def.name}!`, 'It is in your bag. It might fit together with something.');
     this.fanfare();
@@ -592,13 +613,15 @@ export class Game {
       clue: picked.get(def.id)?.clue ?? '',
       holdable: holdable(def),
     });
-    const given = MADE.filter((def) => save.made.includes(def.id) && !save.used.includes(def.id)).map((def): JournalEntry => ({
+    // (the ship's thread keeps its things on the questions page)
+    const given = MADE.filter((def) => save.made.includes(def.id) && !save.used.includes(def.id) && !isThreadThing(def.id)).map((def): JournalEntry => ({
       def, found: true, equipped: save.equipped === def.id, clue: '', holdable: holdable(def),
     }));
     const easy = save.difficulty === 'easy';
     const held = has(save);
     this.journal.render(HIDDEN_WEAPONS.map(hidden), save.finder, this.touch(), {
-      others: [...given, ...ITEMS.filter((def) => kindOf(def) !== 'weapon').map(hidden)],
+      others: [...given, ...ITEMS.filter((def) => kindOf(def) !== 'weapon' && !isThreadThing(def.id)).map(hidden)],
+      questions: questionsView(save),
       log: STEPS.slice(0, save.step).map((_, index) => this.logEntry(index)),
       difficulty: save.difficulty,
       note: held.includes('note') ? (easy ? [NOTE.easy] : NOTE.hard) : null,
@@ -886,6 +909,57 @@ export class Game {
     tod.setHour(toMorning ? REST_UNTIL.morning : REST_UNTIL.night);
     sky.update(0, scene, true);
     this.journal.announce('You had a good rest.', toMorning ? 'The sun is coming up.' : 'Night has fallen. The lighthouse is lit.');
+  }
+
+  // ---- the ship's thread
+
+  private openThreadPage(page: ThreadPage) {
+    this.journal.openPage({ title: page.title, text: page.text, clue: null, signs: null }, page.heading);
+  }
+
+  /** read again, from the questions page, something the crew left or the captain's confession */
+  private read(id: string) {
+    const page = threadPage(this.save, id);
+    if (page) this.openThreadPage(page);
+  }
+
+  /**
+   * Ring the ship's bell. Until all four of the crew's things are found, and again once it has given up the
+   * confession, it only tolls. In between it opens its page: each tap rings that many bells, and the fourth tries
+   * the order.
+   */
+  private ring(code?: number[]) {
+    const outcome = ringBell(this.save, code);
+    if (outcome.choose) {
+      const easy = this.save.difficulty === 'easy';
+      this.journal.openLock({
+        kind: 'bell', title: "The ship's bell", choices: BELL_CHOICES, slots: BELL_CHOICES.length, letters: false, answer: null, pictures: null, lines: bellLines(this.save),
+        sub: easy ? 'Ring the four watches in order. Tap how many bells each sailor rang, first watch first.' : 'Ring the four watches in order. Work out who kept each watch: the first is the sailor nobody woke.',
+      }, (set) => this.ring(set), (count) => this.toll(count));
+      return;
+    }
+    if (!outcome.ok) {
+      // (a wrong order has already been rung, tap by tap)
+      if (!code) this.toll(1);
+      this.journal.tell(outcome.line);
+      return;
+    }
+    this.save = outcome.save;
+    this.fanfare();
+    this.changed();
+    const page = threadPage(this.save, outcome.gave[0]);
+    if (page) this.openThreadPage(page);
+  }
+
+  /** `count` strokes of the bell, one after another: each a low note and two fainter, higher partials that die away */
+  private toll(count: number) {
+    this.strokes += count;
+    for (let stroke = 0; stroke < count; stroke++) {
+      const at = stroke * 0.55;
+      this.blip(392, at, 1.6, 0.1);
+      this.blip(392 * 2.4, at, 0.9, 0.035);
+      this.blip(392 * 3.76, at, 0.5, 0.02);
+    }
   }
 
   // ---- sound: a few sine blips through the game's audio context (silent until the first tap starts audio)

@@ -2306,6 +2306,449 @@ async function raftAndTools() {
   console.log(`raft and tools section: ${((Date.now() - started) / 1000).toFixed(0)} s`);
 }
 
+// ---- the ship's thread (S66 to S69): the crew's things, the questions page and the ship's bell, with real key presses
+
+interface ThreadState extends VoyageState { bell: { x: number; y: number; z: number }; strokes: number; heading: string }
+const threadState = () => ev<ThreadState>('return game.state()');
+const savedText = () => page.evaluate((k) => localStorage.getItem(k) ?? '', SAVE_KEY);
+/** the page being read: its heading, and the title and words of its entry */
+const pageSeen = () => page.evaluate(() => ({
+  heading: document.querySelector('#hunt .page h2')?.textContent ?? '',
+  title: document.querySelector('#hunt .page .entry h3')?.textContent ?? '',
+  text: document.querySelector('#hunt .page .entry p')?.textContent ?? '',
+}));
+/** the bag's questions part as it is drawn */
+const questionsSeen = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('#hunt .questions .question')].map((question) => ({
+  id: question.dataset.question ?? '',
+  state: question.dataset.state ?? '',
+  text: question.textContent ?? '',
+  crew: [...question.querySelectorAll<HTMLElement>('.crew[data-crew]')].map((row) => ({ id: row.dataset.crew ?? '', found: row.dataset.found === '1', text: row.querySelector('span')?.textContent ?? '' })),
+  reads: [...question.querySelectorAll<HTMLElement>('button.read')].map((button) => {
+    const box = button.getBoundingClientRect();
+    return { id: button.dataset.read ?? '', width: box.width, height: box.height };
+  }),
+})));
+/** which thread things the bag's cards list (none should be) */
+const threadCards = (ids: string[]) => page.evaluate((list) => list.filter((id) => !!document.querySelector(`#hunt .page [data-thing="${id}"]`)), ids);
+
+async function checkThread(difficulty: 'easy' | 'hard') {
+  const { freshSave } = await import('../src/game/Save');
+  const thread = await import('../src/game/thread');
+  const rules = await import('../src/game/rules');
+  const { ITEMS, RECIPES, has, pickSpots } = await import('../src/game/items');
+  const { TOUCH_BUTTONS } = await import('../src/player/Touch');
+  const { MARKS, MOORINGS } = await import('../src/game/voyage');
+  const story = await import('../src/game/story');
+  type Save = ReturnType<typeof freshSave>;
+  const tag = `(${difficulty})`;
+  const other = difficulty === 'easy' ? 'hard' : 'easy';
+  const SEED = difficulty === 'easy' ? 7 : 12;
+  const s66: string[] = [], s67: string[] = [], s68: string[] = [], s69: string[] = [];
+  const crewIds = thread.CREW.map((member) => member.id);
+  const threadIds = [...crewIds, ...thread.BELL.gives];
+  const fresh: Save = { ...freshSave(), seed: SEED, difficulty, finder: false };
+  const mapOf = (h: { x: number; z: number }, p: { x: number; z: number }) => Math.hypot(h.x - p.x, h.z - p.z);
+  const countText = () => page.evaluate(() => document.querySelector('#hunt .count')?.textContent ?? '');
+  const compiled: string[] = [];
+  let lights: string[] = [];
+  const sceneLights = () => ev<string[]>('const ids = []; ctx.engine.scene.traverse((o) => { if (o.isLight) ids.push(o.uuid); }); return ids.sort();');
+  /** an action that must compile no pipeline and change no light */
+  const measured = async (name: string, action: () => Promise<unknown>) => {
+    await settled();
+    const before = await pipelines();
+    await action();
+    await wait(800);
+    const after = await pipelines();
+    if (after !== before) s69.push(`${name} compiled ${after - before} pipelines`);
+    if ((await sceneLights()).join() !== lights.join()) s69.push(`${name} changed the lights`);
+    compiled.push(`${name} ${before}>${after}`);
+  };
+  /** load a save; the page is made again, and so are its lights */
+  const load = async (save: unknown) => {
+    await loadSave(save);
+    lights = await sceneLights();
+  };
+  const atBell = async () => {
+    const stood = await standBeside((await threadState()).bell, 1.6);
+    await wait(300);
+    return stood;
+  };
+  /** pick up the crew find `id` by standing on its spot and pressing E; returns the page it opened */
+  const pickUp = async (id: string) => {
+    const at = (await threadState()).hidden.find((entry) => entry.id === id);
+    if (!at) throw new Error(`${id} is not hidden`);
+    await placeAt(at.x, at.z, 0);
+    await wait(300);
+    await key('KeyE');
+    await wait(300);
+    return pageSeen();
+  };
+
+  // ---- a fresh hunt: one open question; the finds lie at their seeded spots; the bell stands by the signal stand
+  await load(fresh);
+  let state = await threadState();
+  const picked = pickSpots(SEED);
+  for (const id of crewIds) {
+    const hidden = state.hidden.find((entry) => entry.id === id), spot = picked.get(id)!.at;
+    if (!hidden || Math.abs(hidden.x - spot[0]) > 0.01 || Math.abs(hidden.z - spot[1]) > 0.01) s66.push(`${id} does not lie at its seeded spot ${spot}`);
+  }
+  await openBag();
+  let questions = await questionsSeen();
+  if (questions.length !== 1 || questions[0].id !== 'gifts' || questions[0].state !== 'open') s67.push(`a fresh hunt shows ${questions.map((question) => `${question.id}:${question.state}`).join(', ') || 'no questions'}`);
+  await closeBag();
+  const bellFromStand = mapOf(state.bell, state.places.signalStand);
+  if (bellFromStand > 40) s68.push(`the bell is ${bellFromStand.toFixed(1)} m from the signal stand`);
+  const beside = await atBell();
+  if (beside.state !== 'ground' || beside.push > 0.3) s68.push(`beside the bell the player is ${beside.state}, pushed ${beside.push.toFixed(2)} m`);
+  const prompt = await promptText();
+  if (!prompt.includes("Ring the ship's bell")) s68.push(`the prompt at the bell reads "${prompt}"`);
+  let before = await savedText();
+  await measured('tolling the bell with no finds', () => key('KeyE'));
+  state = await threadState();
+  const noneLine = await said();
+  if (noneLine !== thread.needCrewLine(0) || state.strokes !== 1 || state.locking || (await savedText()) !== before) s68.push(`with no finds: strokes ${state.strokes}, said "${noneLine}", lock open ${state.locking}, save changed ${(await savedText()) !== before}`);
+
+  // ---- S66: pick one up; its page; E and G inert while it is open
+  const firstId = crewIds[1], pulseId = crewIds[0];
+  const countBefore = await countText();
+  const firstPage = thread.findPage(SEED, firstId, difficulty)!;
+  let seen = { heading: '', title: '', text: '' };
+  await measured('picking up a crew find', async () => {
+    seen = await pickUp(firstId);
+  });
+  state = await threadState();
+  if (!state.found.includes(firstId)) s66.push(`E did not pick up the ${firstId}`);
+  if (!state.reading || state.heading !== firstPage.heading || seen.heading !== firstPage.heading || seen.title !== firstPage.title || seen.text !== firstPage.text) s66.push(`the ${firstId}'s page shows "${seen.heading}" / "${seen.title}" / "${seen.text}"`);
+  if (seen.heading.includes("keeper's log")) s66.push("the find's page has the keeper's-log heading");
+  if (!seen.text.includes(thread.clueLine(SEED, crewIds.indexOf(firstId), difficulty).slice(0, -1))) s66.push("the find's page does not carry its clue");
+  const pulseBefore = (await pulseSeen()).phase;
+  await key('KeyE');
+  await key('KeyG');
+  const during = await threadState();
+  const pulseDuring = await pulseSeen();
+  if (!during.reading || during.found.length !== 1 || pulseDuring.phase !== pulseBefore || pulseDuring.needle) s66.push(`with the page open E or G did something (reading ${during.reading}, found ${during.found.length}, pulse ${pulseDuring.phase})`);
+  await closePage();
+  if ((await countText()) !== countBefore) s66.push(`the weapons' count changed from "${countBefore}" to "${await countText()}"`);
+
+  // ---- S67: the ship's question, with a Read button that opens the same page again
+  await openBag();
+  questions = await questionsSeen();
+  let ship = questions.find((question) => question.id === 'ship');
+  const member = thread.CREW.find((entry) => entry.id === firstId)!;
+  const row = ship?.crew.find((entry) => entry.id === firstId);
+  let readSize = Infinity;
+  if (questions.length !== 2 || !ship || ship.state !== 'open' || !ship.text.includes('1 of 4')) s67.push(`after one find the questions are ${questions.map((question) => `${question.id}:${question.state}`).join(', ')}`);
+  else {
+    if (!row?.found || !row.text.includes(member.name) || !row.text.includes(member.job) || !row.text.includes(member.fate)) s67.push(`the found sailor's row reads "${row?.text}"`);
+    if (ship.crew.filter((entry) => entry.found).length !== 1 || ship.crew.some((entry) => !entry.found && (!entry.text.startsWith('???') || thread.CREW.some((sailor) => entry.text.includes(sailor.name))))) s67.push('a sailor not yet found is named');
+    const read = ship.reads.find((entry) => entry.id === firstId);
+    if (ship.reads.length !== 1 || !read) s67.push(`${ship.reads.length} Read buttons after one find`);
+    else readSize = Math.min(read.width, read.height);
+    if (!(readSize >= 44)) s67.push(`the Read button is ${readSize.toFixed(0)} px on its short side`);
+  }
+  const listed = await threadCards(threadIds);
+  if (listed.length) s66.push(`the bag's cards list ${listed.join(', ')}`);
+  await page.click(`#hunt button.read[data-read="${firstId}"]`);
+  await wait(300);
+  const again = await pageSeen();
+  state = await threadState();
+  if (!state.reading || again.heading !== firstPage.heading || again.title !== firstPage.title || again.text !== firstPage.text) s67.push(`Read opened "${again.heading}" / "${again.title}"`);
+  await closePage();
+
+  // ---- S66: at step 0, nearer a crew find than anything else, G points at it
+  let pulseLine = '';
+  {
+    state = await threadState();
+    const find = state.hidden.find((entry) => entry.id === pulseId)!;
+    await placeAt(find.x + 4, find.z, 0);
+    const p = await player();
+    const here = { x: p.pos[0], z: p.pos[2] };
+    const others = [...state.hidden.filter((entry) => entry.id !== pulseId), state.places.bottle];
+    const nearestOther = Math.min(...others.map((entry) => mapOf(entry, here)));
+    await manual(true);
+    await stepGame(5);
+    await page.keyboard.press('KeyG');
+    const shownAfter = await stepUntil((pulse) => pulse.needle, 1);
+    const error = await leadError(find);
+    await manual(false);
+    if (state.step !== 0 || !(mapOf(find, here) < nearestOther) || shownAfter < 0 || !(error.degrees <= 5 && error.metres <= 1)) s66.push(`step ${state.step}, ${mapOf(find, here).toFixed(1)} m from the ${pulseId} (nearest other target ${nearestOther.toFixed(0)} m): arrow shown ${shownAfter >= 0}, ${error.degrees.toFixed(1)} degrees and ${error.metres.toFixed(1)} m off it`);
+    pulseLine = `at step 0, ${mapOf(find, here).toFixed(1)} m from the ${pulseId} (nearest other target ${nearestOther.toFixed(0)} m), G points at it within ${error.degrees.toFixed(1)} degrees and ${error.metres.toFixed(1)} m`;
+  }
+
+  // ---- S66: with the tin's rod gate waiting the pulse does not point at a crew find, and walking to it still picks it up
+  let gateLine = '';
+  {
+    await load({ ...fresh, step: 3, made: ['keyA', 'tornLeft'] });
+    state = await threadState();
+    if (state.next !== 'tin') throw new Error(`the gate save waits for ${state.next}, not the tin`);
+    const find = state.hidden.find((entry) => entry.id === pulseId)!;
+    const parts = state.hidden.filter((entry) => ['stick', 'cord', 'hook'].includes(entry.id));
+    await placeAt(find.x + 4, find.z, 0);
+    const p = await player();
+    const here = { x: p.pos[0], z: p.pos[2] };
+    const nearestPart = [...parts].sort((m, n) => mapOf(m, here) - mapOf(n, here))[0];
+    await manual(true);
+    await stepGame(5);
+    await page.keyboard.press('KeyG');
+    const shownAfter = await stepUntil((pulse) => pulse.needle, 1);
+    const toPart = await leadError(nearestPart), toFind = await leadError(find);
+    await manual(false);
+    const pointsAtFind = toFind.degrees <= 5 && toFind.metres <= 1;
+    if (shownAfter < 0 || !(toPart.degrees <= 5 && toPart.metres <= 1) || pointsAtFind) s66.push(`under the tin's gate, ${mapOf(find, here).toFixed(1)} m from the ${pulseId}: arrow shown ${shownAfter >= 0}, ${toPart.degrees.toFixed(1)} degrees off the ${nearestPart.id}, points at the find ${pointsAtFind}`);
+    const walked = await pickUp(pulseId);
+    state = await threadState();
+    if (!state.found.includes(pulseId) || !state.reading || walked.title !== thread.findPage(SEED, pulseId, difficulty)!.title || state.step !== 3) s66.push(`under the tin's gate the ${pulseId} was not picked up by walking to it`);
+    await closePage();
+    gateLine = `with the tin's rod gate waiting the arrow leads to the ${nearestPart.id} (${mapOf(nearestPart, here).toFixed(0)} m), not the ${pulseId} ${mapOf(find, here).toFixed(1)} m away, and E on its spot still picks it up`;
+  }
+
+  // ---- S68: three finds toll once; the fourth is found by walking; then the bell's page
+  await load({ ...fresh, found: crewIds.slice(0, 3) });
+  await atBell();
+  before = await savedText();
+  await key('KeyE');
+  state = await threadState();
+  const threeLine = await said();
+  if (threeLine !== thread.needCrewLine(3) || state.strokes !== 1 || state.locking || (await savedText()) !== before) s68.push(`with three finds: strokes ${state.strokes}, said "${threeLine}"`);
+  await measured('picking up the last crew find', () => pickUp(crewIds[3]));
+  await closePage();
+  await openBag();
+  ship = (await questionsSeen()).find((question) => question.id === 'ship');
+  if (!ship || !ship.text.includes('4 of 4') || ship.state !== 'open' || ship.reads.length !== 4) s67.push(`with four finds the ship's question reads ${ship?.state}, ${ship?.reads.length} Read buttons`);
+  await closeBag();
+
+  const code = thread.bellCode(SEED);
+  const wrong = [...code].reverse();
+  const lockSeen = () => page.evaluate(() => ({
+    lines: [...document.querySelectorAll('#hunt .page .lines li')].map((line) => line.textContent ?? ''),
+    full: document.querySelectorAll('#hunt .page .slots span.full').length,
+    slots: document.querySelectorAll('#hunt .page .slots span').length,
+    buttons: [...document.querySelectorAll<HTMLButtonElement>('#hunt .page .choices button')].map((button) => ({ choice: Number(button.dataset.lock), disabled: button.disabled })),
+  }));
+  const tapBells = async (count: number) => {
+    await page.click(`#hunt .page .choices button[data-lock="${count}"]`);
+    await wait(200);
+  };
+  await atBell();
+  let strokes = (await threadState()).strokes;
+  await measured("opening the bell's page", () => key('KeyE'));
+  state = await threadState();
+  let lock = await lockSeen();
+  const linesFor = (level: 'easy' | 'hard') => thread.bellLines({ seed: SEED, found: crewIds, difficulty: level });
+  if (!state.locking || state.strokes !== strokes || lock.slots !== 4 || lock.buttons.map((button) => button.choice).join() !== '1,2,3,4') s68.push(`E at the bell with four finds: lock open ${state.locking}, ${lock.slots} slots, buttons ${lock.buttons.map((button) => button.choice)}`);
+  if (lock.lines.join('|') !== linesFor(difficulty).join('|')) s68.push(`the bell's page shows "${lock.lines.join(' / ')}"`);
+  if (difficulty === 'hard' && lock.lines.some((line) => /watch/.test(line))) s68.push("Hard's bell page names a watch");
+
+  // sizes at 640 x 360: every button at least 44 px, inside the screen, clear of the touch buttons' boxes
+  let smallest = Infinity;
+  {
+    await page.setViewportSize({ width: 640, height: 360 });
+    await wait(400);
+    const boxes = await page.evaluate(() => {
+      document.querySelector('#hunt .page .choices')?.scrollIntoView({ block: 'center' });
+      // (no named helper in here: the page does not have the build's __name)
+      const [buttons, slots] = ['#hunt .page .choices button', '#hunt .page .slots span'].map((selector) => [...document.querySelectorAll(selector)].map((node) => {
+        const box = node.getBoundingClientRect();
+        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+      }));
+      return { buttons, slots };
+    });
+    const touch = TOUCH_BUTTONS.map((button) => ({ label: button.label, left: 640 - button.right - button.size / 2, right: 640 - button.right + button.size / 2, top: 360 - button.bottom - button.size / 2, bottom: 360 - button.bottom + button.size / 2 }));
+    const overlaps = (m: { left: number; top: number; right: number; bottom: number }, n: { left: number; top: number; right: number; bottom: number }) => m.left < n.right && n.left < m.right && m.top < n.bottom && n.top < m.bottom;
+    if (boxes.buttons.length !== 4 || boxes.slots.length !== 4) s68.push(`at 640 x 360 the page has ${boxes.buttons.length} buttons and ${boxes.slots.length} slots`);
+    for (const box of boxes.buttons) {
+      smallest = Math.min(smallest, box.right - box.left, box.bottom - box.top);
+      if (box.left < 0 || box.top < 0 || box.right > 640 || box.bottom > 360) s68.push(`at 640 x 360 a bell button lies outside the screen (${box.left.toFixed(0)}, ${box.top.toFixed(0)} to ${box.right.toFixed(0)}, ${box.bottom.toFixed(0)})`);
+    }
+    for (const box of [...boxes.buttons, ...boxes.slots]) for (const button of touch) if (overlaps(box, button)) s68.push(`at 640 x 360 a bell button or slot lies under the ${button.label} touch button`);
+    if (!(smallest >= 44)) s68.push(`at 640 x 360 the smallest bell button is ${smallest.toFixed(0)} px`);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await wait(400);
+  }
+
+  // half set, then closed: nothing is kept. "Start again" empties the slots
+  await tapBells(wrong[0]);
+  state = await threadState();
+  if (state.strokes !== strokes + wrong[0] || (await lockSeen()).full !== 1) s68.push(`a tap of ${wrong[0]} rang ${state.strokes - strokes} strokes`);
+  await key('KeyJ');
+  await atBell();
+  await key('KeyE');
+  lock = await lockSeen();
+  if (lock.full !== 0 || lock.buttons.some((button) => button.disabled)) s68.push('a half-set code was kept after closing the page');
+  await tapBells(wrong[0]);
+  await tapBells(wrong[1]);
+  await page.click('#hunt .page .row button.soft');
+  await wait(200);
+  lock = await lockSeen();
+  if (lock.full !== 0 || lock.buttons.some((button) => button.disabled)) s68.push('"Start again" did not empty the slots');
+  strokes = (await threadState()).strokes;
+
+  // a wrong order: each tap rings its bells; the page closes, says its line, changes nothing
+  before = await savedText();
+  const rung: number[] = [];
+  for (const count of wrong) {
+    const was = (await threadState()).strokes;
+    await tapBells(count);
+    rung.push((await threadState()).strokes - was);
+  }
+  await wait(300);
+  state = await threadState();
+  const wrongLine = await said();
+  if (rung.join() !== wrong.join() || state.strokes !== strokes + 10) s68.push(`the taps ${wrong} rang ${rung} strokes`);
+  if (state.locking || state.reading || wrongLine !== thread.BELL_LINES.wrong || (await savedText()) !== before) s68.push(`the wrong order ${wrong}: lock open ${state.locking}, said "${wrongLine}", save changed ${(await savedText()) !== before}`);
+
+  // the difficulty switched at the bell: the page shows the other difficulty's lines, and back again
+  await openBag();
+  await page.click('#hunt [data-action="difficulty"]');
+  await wait(200);
+  await closeBag();
+  await atBell();
+  await key('KeyE');
+  const switched = await lockSeen();
+  if (switched.lines.join('|') !== linesFor(other).join('|')) s68.push(`switched to ${other} at the bell, the page shows "${switched.lines.join(' / ')}"`);
+  await key('KeyJ');
+  await openBag();
+  await page.click('#hunt [data-action="difficulty"]');
+  await wait(200);
+  await closeBag();
+
+  // the right order: the confession opens to be read
+  await atBell();
+  const stepBefore = (await threadState()).step;
+  strokes = (await threadState()).strokes;
+  await measured('ringing the right order and reading the confession', async () => {
+    await key('KeyE');
+    for (const count of code) await tapBells(count);
+    await wait(300);
+  });
+  state = await threadState();
+  const confession = await pageSeen();
+  const saved = JSON.parse(await savedText()) as { made: string[]; step: number };
+  if (!state.reading || state.heading !== thread.CONFESSION.heading || confession.title !== thread.CONFESSION.title || confession.text !== thread.CONFESSION.text) s68.push(`the right order ${code} opened "${confession.heading}" / "${confession.title}"`);
+  if (saved.made.filter((id) => id === 'confession').length !== 1 || saved.step !== stepBefore || state.strokes !== strokes + 10) s68.push(`the right order: made ${saved.made}, step ${saved.step}, ${state.strokes - strokes} strokes`);
+  strokes = state.strokes;
+  await closePage();
+
+  // ---- S67: answered, five names, the confession readable again, the third question not yet told
+  await openBag();
+  questions = await questionsSeen();
+  ship = questions.find((question) => question.id === 'ship');
+  const coat = questions.find((question) => question.id === 'coat');
+  const names = [thread.CAPTAIN, ...thread.CREW.map((entry) => entry.name)];
+  const named = names.filter((name) => ship?.text.includes(name)).length;
+  if (questions.length !== 3 || ship?.state !== 'answered' || named !== 5 || !ship.text.includes('seal coat')) s67.push(`after the bell the ship's question is ${ship?.state} and names ${named} of five`);
+  if (!coat || coat.state !== 'untold' || !coat.text.includes('has not been told yet')) s67.push(`after the bell the third question is ${coat?.state}`);
+  if (!ship?.reads.some((read) => read.id === 'confession' && Math.min(read.width, read.height) >= 44)) s67.push('the confession has no Read button of 44 px');
+  const listedAfter = await threadCards(threadIds);
+  if (listedAfter.length) s66.push(`after the bell the bag's cards list ${listedAfter.join(', ')}`);
+  await page.click('#hunt button.read[data-read="confession"]');
+  await wait(300);
+  const reread = await pageSeen();
+  if (!(await threadState()).reading || reread.heading !== thread.CONFESSION.heading || reread.text !== thread.CONFESSION.text) s67.push(`Read on the confession opened "${reread.heading}"`);
+  await closePage();
+
+  // a later ring, by the touch screen's own button: the bell has told all it knows
+  await atBell();
+  before = await savedText();
+  await page.evaluate(() => {
+    const canvas = document.querySelector('canvas')!;
+    for (const type of ['pointerdown', 'pointerup']) canvas.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: 7, clientX: window.innerWidth * 0.8, clientY: window.innerHeight * 0.3, bubbles: true }));
+  });
+  await wait(300);
+  await page.evaluate(() => {
+    const grab = document.querySelector('#touch button[data-code="KeyE"]')!;
+    for (const type of ['pointerdown', 'pointerup']) grab.dispatchEvent(new PointerEvent(type, { pointerType: 'touch', pointerId: 9, bubbles: true }));
+  });
+  await wait(400);
+  state = await threadState();
+  const laterLine = await said();
+  await ev('ctx.input.touch.active = false');
+  if (laterLine !== thread.BELL_LINES.toldAll || state.locking || state.reading || state.strokes !== strokes + 1 || (await savedText()) !== before) s68.push(`a later ring by the touch button: said "${laterLine}", ${state.strokes - strokes} strokes, lock open ${state.locking}`);
+
+  // ---- S69: a new hunt after loading a save that holds the finds; old saves; a hand-made save
+  await load(JSON.parse(await savedText()));
+  await measured('a new hunt after loading a save with every find', async () => {
+    await openBag();
+    await page.click('#hunt [data-action="newHunt"]');
+    await page.click('#hunt [data-action="newHunt"]');
+    await wait(400);
+  });
+  state = await threadState();
+  const renewed = JSON.parse(await savedText()) as { seed: number; found: string[]; made: string[] };
+  const hiddenAgain = pickSpots(renewed.seed);
+  const misplaced = crewIds.filter((id) => {
+    const hidden = state.hidden.find((entry) => entry.id === id), spot = hiddenAgain.get(id)!.at;
+    return !hidden || Math.abs(hidden.x - spot[0]) > 0.01 || Math.abs(hidden.z - spot[1]) > 0.01;
+  });
+  if (renewed.found.length || renewed.made.length || misplaced.length) s68.push("a new hunt did not hide the four finds again at the new seed's spots");
+  await openBag();
+  questions = await questionsSeen();
+  if (questions.length !== 1 || questions[0].id !== 'gifts') s67.push(`after a new hunt the questions are ${questions.map((question) => question.id)}`);
+  await closeBag();
+
+  // saves in the shape of 7ef1a91, at steps 0, 5 and 13, made by the rules with the thread untouched
+  const context = (save: Save) => {
+    const lockKind = story.STEPS[save.step]?.lock;
+    return { night: 1, facing: story.SIGHT_BEARING, pick: story.DIAL[save.difficulty].answer, code: lockKind ? story.lockAnswer(save.seed, lockKind) : undefined };
+  };
+  const build = (save: Save, id: string): Save => {
+    if (has(save).includes(id)) return save;
+    if (ITEMS.some((item) => item.id === id)) return rules.collectItem(save, id).save;
+    const recipe = RECIPES.find((entry) => entry.output === id)!;
+    for (const input of recipe.inputs) save = build(save, input);
+    return rules.combine(save, recipe.inputs[0], recipe.inputs[1]).save;
+  };
+  const oldSaves: Record<number, Save> = { 0: fresh };
+  for (let save = fresh, guard = 0; guard < 100 && !rules.storyDone(save); guard++) {
+    const step = rules.nextStep(save)!;
+    if (step.needs) {
+      save = build(save, step.needs.thing);
+      if (step.needs.how === 'held') save = { ...save, equipped: step.needs.thing };
+      if (step.needs.how === 'berthed') save = rules.bringRaft(save, MOORINGS.find((mooring) => mooring.id === 'skerryMooring')!.id).save;
+    }
+    let outcome = step.kind === 'combine' ? rules.combine(save, 'tornLeft', 'tornRight') : rules.actStep(save, step.id, context(save));
+    if (step.kind === 'marks') {
+      const unseen = MARKS.find((mark) => !save.marks.includes(mark.id))!;
+      outcome = rules.seeMark(save, unseen.id, unseen.kind === 'far' ? { scoped: true, torch: false, night: 0 } : { scoped: false, torch: true, night: 1 });
+    } else if (!outcome.ok && outcome.message === 'needLens') outcome = { ...rules.combine(save, 'ring', 'lens'), ok: false };
+    else if (!outcome.ok && outcome.message === 'needKey') outcome = { ...rules.combine(save, 'keyA', 'keyB'), ok: false };
+    if (outcome.save === save) throw new Error(`the rules are stuck at ${step.id}`);
+    save = outcome.save;
+    if (save.step === 5 || save.step === 13) oldSaves[save.step] = save;
+  }
+  const loadedLines: string[] = [];
+  for (const step of [0, 5, 13]) {
+    const old = oldSaves[step];
+    if (!old) {
+      s69.push(`no save could be made at step ${step}`);
+      continue;
+    }
+    await load(old);
+    state = await threadState();
+    const bag = [...has(old)].sort().join(), marks = [...old.marks].sort().join();
+    if (state.step !== step || [...state.bag].sort().join() !== bag || [...state.marks].sort().join() !== marks || state.found.some((id) => crewIds.includes(id)) || state.hidden.filter((entry) => crewIds.includes(entry.id)).length !== 4) s69.push(`an old save at step ${step} loaded at step ${state.step} with a different bag or marks, or with crew found`);
+    loadedLines.push(`step ${step} (${state.bag.length} things, ${state.marks.length} marks)`);
+  }
+  // a save with the confession and no finds, made by hand: the page shows the question answered, and nothing breaks
+  await load({ ...fresh, made: ['confession'] });
+  await openBag();
+  questions = await questionsSeen();
+  if (questions.find((question) => question.id === 'ship')?.state !== 'answered' || questions.find((question) => question.id === 'coat')?.state !== 'untold') s69.push('a hand-made save with the confession and no finds does not show the question answered');
+  await closeBag();
+  if ((await sceneLights()).join() !== lights.join()) s69.push('the lights changed by the end');
+  const errors = pageErrors();
+  if (errors.length) s69.push(`page errors: ${errors.join(' | ')}`);
+
+  if (s66.length) for (const problem of s66) fail('S66', `${tag} ${problem}`);
+  else pass('S66', `${tag} seed ${SEED}: the four crew finds lie at their seeded spots; E on the ${firstId} picks it up and opens "${firstPage.heading}" with its own title and clue, E and G do nothing while it is open; the weapons' count stays "${countBefore}"; the bag's cards list no thread thing; ${pulseLine}; ${gateLine}`);
+  if (s67.length) for (const problem of s67) fail('S67', `${tag} ${problem}`);
+  else pass('S67', `${tag} a fresh hunt shows one open question; after a find the ship's question shows 1 of 4 with name, job and fate and a Read button ${readSize.toFixed(0)} px on its short side (needs 44) that opens the same title and words; four finds show 4 of 4; after the bell it is answered with five names and the seal coat, the confession reads again, and the third question is marked as not yet told; a new hunt puts the page back to one question`);
+  if (s68.length) for (const problem of s68) fail('S68', `${tag} ${problem}`);
+  else pass('S68', `${tag} the bell stands ${bellFromStand.toFixed(1)} m from the signal stand (at most 40) on ground the player stands beside; with 0 and 3 finds E tolls 1 stroke and says how many are known; with four the page has 4 slots and 4 buttons, the smallest ${smallest.toFixed(0)} px (needs 44) at 640 x 360, inside the screen and clear of the ${TOUCH_BUTTONS.length} touch buttons' boxes, and shows ${difficulty === 'easy' ? 'the watch order with counts' : 'the four clue lines'} (the other difficulty's lines after a switch at the bell); strokes: taps of ${wrong.join(', ')} rang ${rung.join(', ')} strokes; closing half set and "Start again" keep nothing; the wrong order ${wrong.join('-')} closes with "${thread.BELL_LINES.wrong}" and the same save; the right order ${code.join('-')} opens the confession, in the bag once, step unchanged; a later ring by the touch Grab button tolls 1 stroke and says the bell has told all it knows; a new hunt hides the finds again`);
+  if (s69.length) for (const problem of s69) fail('S69', `${tag} ${problem}`);
+  else pass('S69', `${tag} the same ${lights.length} light uuids from each load to its end; pipelines before>after: ${compiled.join('; ')}; saves in the shape of 7ef1a91 load unchanged with no crew found: ${loadedLines.join(', ')}; a hand-made save with the confession and no finds shows the question answered; no page errors`);
+}
+
 try {
   if (a.get('only', '') === 'raft') {
     await boot('tod=noon');
@@ -2331,6 +2774,14 @@ try {
     await checkTorch(async (_name, action) => { await action(); }, {});
   } else if (a.has('record-motion') || a.get('only', '') === 'motion') {
     await checkMotion();
+  } else if (a.get('only', '') === 'thread') {
+    // (--difficulty easy or hard walks one of the two)
+    await boot('tod=noon');
+    for (const difficulty of a.has('difficulty') ? [a.get('difficulty', 'easy') as 'easy' | 'hard'] : (['easy', 'hard'] as const)) await checkThread(difficulty);
+  } else if (a.get('only', '') === 'spots') {
+    // every hide spot and landmark stood on, without playing the story
+    await boot('tod=noon');
+    await checkSpots(await game());
   } else if (a.has('smoke')) {
     await boot('tod=noon');
     const state = await game();
@@ -2350,6 +2801,8 @@ try {
     await checkLights();
     await checkSpine();
     reportSpine();
+    await checkThread('easy');
+    await checkThread('hard');
     if (!pipelineProblems) pass('S12', `same lights before and after; no scenery step compiled a pipeline (before>after: ${pipelineLog.join('; ')})`);
     // S15, second half: a load with the HUD off never shows the compass
     await boot('tod=noon&hud=0');

@@ -707,8 +707,43 @@ mode at flyover poses or set cameras, hidden objects, `--dsf`, `--bias`); interl
 
 ### Gotchas
 * The walk's S36 hands the pulse over from the hidden thing farthest from the first stone on seed 1 and picks it up.
-  A crew find there would open its page over the arrow, so S62 requires another thing to lie strictly farther.
+  A thread find there would open its page over the arrow, so the walk chooses the farthest thing that is not a thread
+  thing (`isThreadThing`); the keeper's finds on the west shore are farther than anything else.
 * Crew stand-ins (`placeholders.ts`) use only `mat()` colour, roughness and metalness triples another stand-in
   already makes: a new hunt places them in play, and a new material would compile a pipeline then.
 * The bell's four buttons are 56 px and left-aligned: at 640 x 360 they end left of the touch buttons (x >= 360).
 * `checkThread` needs the stored save as text; the walk's older `storedSave` returns it parsed.
+
+## Keeper thread (the second side mystery: the slate, the last walk, the tide post)
+
+* **Same shape as the ship thread.** `src/game/keeper.ts` holds all of it as pure data and rules; `thread.ts` only
+  asks it for the question and the pages. Three hidden things of kind `story` (`keeperLantern`, `keeperStick`,
+  `keeperBoots`: `ITEMS` 21 to 23) and two `MADE` things (`tideTable` from the slate, `keeperNote` from the post). No
+  new save key. `scripts/baselines/spots-21.json` records where the first 21 things lie on seeds 1 to 200; S73 fails
+  if the file is missing or any of them moves.
+* **The tide is a rule, not a moving sea.** `TIDE_PARTS` cuts the day into morning, midday, evening and night;
+  `tideMarks(seed)` deals the marks 1 to 4 to them, each once; `tideMark(seed, hour)` and `lowWater(seed, hour)` are
+  what a later thread (the sea cave) should ask. The sea itself stays at height 0. In the world only the tide post's
+  brass pointer moves (`Landmarks.setTide`, one mesh, snapped each frame to the mark for the hour).
+* **The walk.** The slate stands by the keeper's house (`SLATE.at`) and says the keeper went down to the tide post on
+  the west beach; the three finds lie along that walk, each farther from the lighthouse and nearer the post than the
+  one before (S73). Each find's page and the slate carry one line of the table. Easy: a part of the day and its mark.
+  Hard: the slate says the marks are 1 to 4, each once, and each find says how many marks the water rises or falls
+  between two neighbouring parts; exactly one of the 24 tables fits (S74 tries them on 200 seeds).
+* **The post** (`Landmarks.tidePost`, `POST.at`, a `Target` of its own). `readPost` always tells the part of the day
+  and its mark. With fewer than four lines it says how many are known and points to the slate. With four it opens a
+  page (`LockView.kind` `tide`: four word buttons, one choice) asking which part of the day to wait for. A wait moves
+  the clock to that part's wait hour and redraws the sky, as a rest on a bench does; a part that is not low water
+  keeps the save and says the box stays shut; low water gives the keeper's last note once. The page lists the lines
+  known (Easy: the whole table, with the lowest named), so nothing has to be remembered.
+* **The questions page** gains "Where did the keeper go?" between the ship's and the coat's: it appears with the
+  slate, any find or the note, shows a row for each thing left on the walk, and is answered only by the note. The
+  coat's question now also opens with the note, and shows each fact only once its teller (the bell, the note) has
+  told it. Keeper facts and rows hold no number word and no part of the day (S76).
+
+### Gotchas
+* A wrong wait still moves the clock. That is meant: the child sees the pointer stand at another mark.
+* The pointer is built by its own `KitBuilder` into a group of its own, from the brass material the bell already
+  uses: nothing new compiles, and moving it is a change of `position.y`.
+* The post's page hides its slot row and "Start again" by CSS (`data-lock="tide"`): one tap decides.
+* Keeper stand-ins (`placeholders.ts`) use only `mat()` triples another stand-in already makes, as the crew's do.

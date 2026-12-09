@@ -236,6 +236,7 @@ pnpm walk:mystery --out <folder> --only motion                 # only the walk /
 pnpm walk:mystery --out <folder> --only raft                   # only the raft, the spyglass, the torch and the marks (about 3 minutes)
 pnpm walk:mystery --out <folder> --only spine                  # only the gates, locks, pages, marks and pulse of the story spine [--difficulty easy|hard]
 pnpm walk:mystery --out <folder> --only thread                 # only the ship's thread: crew finds, questions page, the bell [--difficulty easy|hard]
+pnpm walk:mystery --out <folder> --only keeper                 # only the keeper's thread: walk finds, the slate, the tide post [--difficulty easy|hard]
 pnpm walk:mystery --out <folder> --only spots                  # only: stand on every hide spot and landmark
 pnpm walk:mystery --out <folder> --smoke                       # only: does it boot with a story state
 ```
@@ -271,6 +272,17 @@ lock with `data-lock="bell"` on the page and `data-lock="1"` to `"4"` on its but
 By hand: pick up the four things the crew left (one in each quarter of the island; the questions page gives a hint for
 each once the first is found), then press E at the bell on the north cliffs, west of the signal stand. Easy's page
 lists the order to copy; on Hard work the order out from who woke whom. A wrong order costs nothing.
+
+For the keeper's thread: `slate` and `tidePost` (where they stand), `pointer` (`y`, the height of the post's pointer
+above the sea, and `mark`, 1 to 4) and `hour` (the clock). The keeper's question is `data-question="keeper"`; each
+row for a thing left on the walk carries `data-walk` and `data-found`. The post's page is a lock with
+`data-lock="tide"` on the page and `data-lock="0"` to `"3"` on its buttons (morning, midday, evening, night).
+`__island.setTime(hour, true)` sets and freezes the clock, and the pointer follows.
+
+By hand: read the slate beside the keeper's house (a few steps from the keeper's bench), then follow the walk west and down
+to the beach: a lantern, a walking stick, a pair of boots. Each gives one line of the tide table. At the tide post on
+the west beach press E, and choose the part of the day when the water is lowest (Easy's page says which; on Hard work
+the table out from the rises and falls). A wrong wait costs nothing but the time of day.
 
 The walk's motion check plays a scripted walk, sprint, jump and swim in fixed steps (`__island.manual(true)`,
 `__island.act('run', seconds, yaw)`) and compares where the player and the camera end with a recording

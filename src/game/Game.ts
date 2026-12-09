@@ -24,6 +24,7 @@ import type { Sky } from '../sky/Sky';
 import type { Lighthouse } from '../world/Lighthouse';
 import { ITEMS, MADE, HIDDEN_WEAPONS, has, holdable, kindOf, pickSpots, thing, type ItemDef, type HideSpot, type Thing } from './items';
 import { BELL_CHOICES, bellLines, isCrewFind, isThreadThing, questionsView, ringBell, threadPage, type ThreadPage } from './thread';
+import { POST_CHOICES, TIDE_PARTS, isWalkFind, postLines, readPost, readSlate, tideMark } from './keeper';
 import { buildPlaceholder } from './placeholders';
 import { Journal, type JournalEntry, type LockView, type LogEntry } from './Journal';
 import { Compass } from './Compass';
@@ -106,6 +107,8 @@ type Target =
   | { kind: 'step'; step: StoryStep; prompt: string; distance: number }
   | { kind: 'rest'; prompt: string; distance: number }
   | { kind: 'bell'; prompt: string; distance: number }
+  | { kind: 'slate'; prompt: string; distance: number }
+  | { kind: 'post'; prompt: string; distance: number }
   | { kind: 'board'; prompt: string; distance: number }
   | { kind: 'mooring'; mooring: Mooring; prompt: string; distance: number }
   | { kind: 'stepOff'; prompt: string; distance: number };
@@ -232,6 +235,7 @@ export class Game {
     this.compass.show(shown);
     this.journal.update(dt);
     this.warm();
+    this.landmarks.setTide(tideMark(this.save.seed, this.d.tod.hour));
     if (shown && input.hit('KeyJ')) this.journal.toggle();
     camera.getWorldDirection(this.fwd);
     const facing = (Math.atan2(this.fwd.x, -this.fwd.z) * 180) / Math.PI;
@@ -329,6 +333,11 @@ export class Game {
     const bell = this.landmarks.points.get('bell')!;
     const bellDistance = this.reach(bell);
     if (closer(bellDistance) && Math.abs(p.y - bell.y) <= LEVEL) best = { kind: 'bell', prompt: "Ring the ship's bell", distance: bellDistance };
+    for (const [id, kind, prompt] of [['slate', 'slate', "Read the keeper's slate"], ['tidePost', 'post', 'Read the tide post']] as const) {
+      const at = this.landmarks.points.get(id)!;
+      const distance = this.reach(at);
+      if (closer(distance) && Math.abs(p.y - at.y) <= LEVEL) best = { kind, prompt, distance };
+    }
     for (const mooring of MOORINGS) {
       const distance = this.reach(this.landmarks.points.get(mooring.id)!);
       if (closer(distance)) best = { kind: 'mooring', mooring, prompt: has(this.save).includes('raft') ? 'Call your raft to this post' : 'Look at the mooring post', distance };
@@ -345,6 +354,8 @@ export class Game {
     if (target.kind === 'item') this.collect(target.pickup);
     else if (target.kind === 'rest') this.rest();
     else if (target.kind === 'bell') this.ring();
+    else if (target.kind === 'slate') this.readSlate();
+    else if (target.kind === 'post') this.readPost();
     else if (target.kind === 'board') this.board();
     else if (target.kind === 'stepOff') this.stepOff();
     else if (target.kind === 'mooring') this.callRaft(target.mooring);
@@ -398,6 +409,11 @@ export class Game {
       bell: at(this.landmarks.points.get('bell')!),
       strokes: this.strokes,
       heading: this.journal.reading ? this.journal.heading : '',
+      /** the keeper's thread: the slate, the tide post, its pointer (height above the sea, and the mark it stands at) and the hour */
+      slate: at(this.landmarks.points.get('slate')!),
+      tidePost: at(this.landmarks.points.get('tidePost')!),
+      pointer: { y: this.landmarks.pointerHeight, mark: tideMark(this.save.seed, this.d.tod.hour) },
+      hour: this.d.tod.hour,
     };
   }
 
@@ -507,9 +523,9 @@ export class Game {
     this.world.remove(p.group);
     this.pickups = this.pickups.filter((q) => q !== p);
     this.equip(this.save.equipped, false);
-    const page = isCrewFind(p.def.id) ? threadPage(this.save, p.def.id) : null;
+    const page = isCrewFind(p.def.id) || isWalkFind(p.def.id) ? threadPage(this.save, p.def.id) : null;
     if (page) {
-      // something the crew left: its page opens to be read, as a page of the log does
+      // something the crew or the keeper left: its page opens to be read, as a page of the log does
       this.fanfare();
       this.changed();
       this.openThreadPage(page);
@@ -917,7 +933,7 @@ export class Game {
     this.journal.openPage({ title: page.title, text: page.text, clue: null, signs: null }, page.heading);
   }
 
-  /** read again, from the questions page, something the crew left or the captain's confession */
+  /** read again, from the questions page, a thread thing: what the crew or the keeper left, the confession, the slate, the note */
   private read(id: string) {
     const page = threadPage(this.save, id);
     if (page) this.openThreadPage(page);
@@ -941,6 +957,51 @@ export class Game {
     if (!outcome.ok) {
       // (a wrong order has already been rung, tap by tap)
       if (!code) this.toll(1);
+      this.journal.tell(outcome.line);
+      return;
+    }
+    this.save = outcome.save;
+    this.fanfare();
+    this.changed();
+    const page = threadPage(this.save, outcome.gave[0]);
+    if (page) this.openThreadPage(page);
+  }
+
+  // ---- the keeper's thread
+
+  /** read the slate by the keeper's house: the first read puts its line of the tide table in the bag */
+  private readSlate() {
+    const outcome = readSlate(this.save);
+    if (outcome.gave.length) {
+      this.save = outcome.save;
+      this.fanfare();
+      this.changed();
+    }
+    this.openThreadPage(outcome.page);
+  }
+
+  /**
+   * Read the tide post. It always tells the part of the day and its mark. With the whole table known it opens its
+   * page, which asks what part of the day to wait for; a wait moves the clock as a rest on a bench does, and at low
+   * water the tin box gives up the keeper's last note.
+   */
+  private readPost(wait?: number) {
+    const { tod, sky, scene } = this.d;
+    const outcome = readPost(this.save, tod.hour, wait);
+    if (outcome.choose) {
+      const easy = this.save.difficulty === 'easy';
+      this.journal.openLock({
+        kind: 'tide', title: 'The tide post', choices: POST_CHOICES, slots: 1, letters: false, answer: null, pictures: null, lines: postLines(this.save), labels: TIDE_PARTS.map((part) => part.name),
+        sub: easy ? `${outcome.line} The tin box opens when the water is at its lowest. Wait here until:` : `${outcome.line} The tin box opens at mark 1. Work out when that is, and wait here until:`,
+      }, ([part]) => this.readPost(part));
+      return;
+    }
+    if (outcome.hour !== null) {
+      tod.setHour(outcome.hour);
+      sky.update(0, scene, true);
+      this.landmarks.setTide(tideMark(this.save.seed, tod.hour));
+    }
+    if (!outcome.ok) {
       this.journal.tell(outcome.line);
       return;
     }

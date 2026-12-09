@@ -330,6 +330,33 @@ function boyCup() {
   return g;
 }
 
+// what the keeper left on the last walk (keeper.ts): like the crew's things, only materials made above
+
+function keeperLantern() {
+  const g = new THREE.Group();
+  part(g, cyl(0.07, 0.025), mat(STEEL, 0.4, 0.8), [0, 0.012, 0]);
+  part(g, cyl(0.05, 0.15), mat(GLASS, 0.05, 0.1), [0, 0.1, 0]);
+  part(g, cyl(0.07, 0.04, 0.03), mat(STEEL, 0.4, 0.8), [0, 0.195, 0]);
+  part(g, box(0.012, 0.09, 0.09), mat(STEEL, 0.4, 0.8), [0, 0.26, 0]);
+  return g;
+}
+
+function keeperStick() {
+  const g = new THREE.Group();
+  part(g, cyl(0.016, 1.05), mat(WOOD), [0, 0.5, 0]);
+  part(g, cyl(0.03, 0.06), mat(DARK_WOOD), [0, 1.05, 0]);
+  return g;
+}
+
+function keeperBoots() {
+  const g = new THREE.Group();
+  for (const side of [-0.07, 0.07]) {
+    part(g, box(0.1, 0.24, 0.1), mat(LEATHER), [side, 0.12, -0.04]);
+    part(g, box(0.1, 0.07, 0.24), mat(LEATHER), [side, 0.035, 0.03]);
+  }
+  return g;
+}
+
 const BUILDERS: Record<string, () => THREE.Group> = {
   slingshot, sword, trident, boomerang, bow,
   spear, shield, stick, cord, hook, quiver, driftwood, rag,
@@ -339,6 +366,7 @@ const BUILDERS: Record<string, () => THREE.Group> = {
   ring, lens: () => lens(), signalLens: () => lens(true), cutlass, spyglass, bottle, tin,
   logs: () => logs(), rope, plank, handle, hull, paddle, raft, sail,
   cookSpoon, lookoutCap, carpenterMallet, boyCup,
+  keeperLantern, keeperStick, keeperBoots,
 };
 
 /** the stand-in for an item id (a plain stick for ids without a builder) */

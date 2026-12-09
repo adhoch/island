@@ -44,9 +44,10 @@ export interface MarkView {
  * `letters` shows each sign's letter on its button (Hard: the stone's half of the key); `answer` is drawn above to
  * be copied (Easy). Marks: `pictures` gives each choice its picture and, on Easy, the place it stands for. The ship's
  * bell: each choice is a number of bells to ring, and `lines` are what the crew's things say, shown above the slots.
+ * The tide post: one choice, a part of the day to wait for, each button showing its word from `labels`.
  */
 export interface LockView {
-  kind: 'signs' | 'marks' | 'bell';
+  kind: 'signs' | 'marks' | 'bell' | 'tide';
   title: string;
   sub: string;
   choices: number[];
@@ -55,6 +56,7 @@ export interface LockView {
   answer: number[] | null;
   pictures: { picture: string[]; label: string | null }[] | null;
   lines?: string[];
+  labels?: string[];
 }
 
 /** everything the bag shows besides the weapons */
@@ -132,15 +134,19 @@ const CSS = `
   #hunt .page[data-lock="bell"] .choices button { min-width: 56px; min-height: 56px; }
   #hunt .page[data-lock="bell"] .choices b { display: block; font-size: 22px; }
   #hunt .page[data-lock="bell"] .slots b { font-size: 20px; }
+  #hunt .page[data-lock="tide"] .choices button { min-width: 104px; min-height: 56px; }
+  #hunt .page[data-lock="tide"] .choices b { display: block; font-size: 17px; }
+  #hunt .page.lock[data-lock="tide"] .choices { max-width: 230px; }
+  #hunt .page.lock[data-lock="tide"] .slots, #hunt .page.lock[data-lock="tide"] .row .soft { display: none; }
   #hunt .questions .question { padding: 10px 0; border-top: 1px solid rgba(42, 28, 16, 0.14); }
   #hunt .questions h3 { margin: 0 0 4px; font-size: 17px; }
   #hunt .questions h3 span { margin-left: 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #d6402f; }
   #hunt .questions [data-state="answered"] h3 span { color: #2f6b3a; }
   #hunt .questions p { margin: 4px 0; }
   #hunt .questions ul { margin: 4px 0; padding-left: 22px; }
-  #hunt .questions .crew { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
-  #hunt .questions .crew span { flex: 1; }
-  #hunt .questions .crew[data-found="0"] span { opacity: 0.7; }
+  #hunt .questions .crew, #hunt .questions .walk { display: flex; align-items: center; gap: 10px; margin: 6px 0; }
+  #hunt .questions .crew span, #hunt .questions .walk span { flex: 1; }
+  #hunt .questions .crew[data-found="0"] span, #hunt .questions .walk[data-found="0"] span { opacity: 0.7; }
   #hunt .questions button.read { flex: 0 0 auto; min-width: 72px; min-height: 48px; padding: 0 14px; border-radius: 12px; border: 0; background: #2a1c10; color: #f6efe2; font: 600 15px/1 inherit; }
   #hunt .page h2:first-child { margin-top: 0; font-size: 24px; }
   #hunt .page p.sub { margin: 0 0 12px; opacity: 0.7; }
@@ -585,6 +591,20 @@ export class Journal {
           if (row.found) line.append(readButton(row.id, row.name));
           box.append(line);
         }
+      } else if (question.walk) {
+        // the keeper's last walk: what is known beyond the finds (the slate's fact), then a row for each thing left
+        const lines = question.walk.map((row) => row.line);
+        for (const fact of question.known.filter((known) => !lines.includes(known))) box.append(el('p', fact));
+        const found = question.walk.filter((row) => row.found).length;
+        box.append(el('p', `You have found ${found} of ${question.walk.length} things the keeper left on the last walk.`));
+        for (const row of question.walk) {
+          const line = el('div', '', 'walk');
+          line.dataset.walk = row.id;
+          line.dataset.found = row.found ? '1' : '0';
+          line.append(el('span', row.found ? `${row.name}. ${row.line}` : `??? ${row.hint}`));
+          if (row.found) line.append(readButton(row.id, row.name));
+          box.append(line);
+        }
       } else if (question.known.length) {
         const list = el('ul');
         for (const fact of question.known) list.append(el('li', fact));
@@ -658,7 +678,7 @@ export class Journal {
     this.openOn('lock');
     this.page.dataset.lock = lock.kind;
     const code: number[] = [];
-    const face = (choice: number) => (lock.kind === 'bell' ? el('b', String(choice)) : lock.pictures ? markPicture(lock.pictures[choice].picture) : signDrawing(choice));
+    const face = (choice: number) => (lock.kind === 'tide' ? el('b', lock.labels?.[choice] ?? '') : lock.kind === 'bell' ? el('b', String(choice)) : lock.pictures ? markPicture(lock.pictures[choice].picture) : signDrawing(choice));
     const slots = el('div', '', 'slots');
     const choices = el('div', '', 'choices');
     const fill = () => {
@@ -673,7 +693,7 @@ export class Journal {
       const button = el('button');
       button.dataset.lock = String(choice);
       button.append(face(choice));
-      const label = lock.kind === 'bell' ? (choice === 1 ? 'bell' : 'bells') : lock.pictures ? lock.pictures[choice].label : lock.letters ? String.fromCharCode(65 + choice) : null;
+      const label = lock.kind === 'tide' ? null : lock.kind === 'bell' ? (choice === 1 ? 'bell' : 'bells') : lock.pictures ? lock.pictures[choice].label : lock.letters ? String.fromCharCode(65 + choice) : null;
       if (label) button.append(label);
       button.addEventListener('click', () => {
         code.push(choice);

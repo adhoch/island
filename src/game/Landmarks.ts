@@ -17,6 +17,7 @@ import { LIGHTHOUSE } from '../world/layout';
 import { PLACES, RESTS, type V2 } from './story';
 import { CHEST, MARKS, MOORINGS } from './voyage';
 import { BELL } from './thread';
+import { POST, SLATE } from './keeper';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
@@ -28,6 +29,12 @@ export class Landmarks {
   /** where the player uses each landmark: by place id (story.ts PLACES) and rest id (RESTS) */
   readonly points = new Map<string, THREE.Vector3>();
   private kit = new KitBuilder();
+  /** the tide post's pointer: the one landmark that moves (see setTide) */
+  private pointerKit = new KitBuilder();
+  private tidePointer = new THREE.Group();
+  /** the height above the sea of the pointer at mark 1, and how far apart the marks are */
+  private pointerBase = 0;
+  static readonly MARK_STEP = 0.34;
   private stone = pbr('stone');
   private wood = pbr('wood');
   private planks = pbr('planks');
@@ -53,6 +60,8 @@ export class Landmarks {
     for (const mooring of MOORINGS) this.mooringPost(mooring.id, mooring.at);
     this.seaChest('captainChest', CHEST.at);
     this.shipBell(BELL.at);
+    this.slate(SLATE.at, lighthouse);
+    this.tidePost(POST.at);
     this.paint.transparent = true;
     this.paint.depthWrite = false;
     this.paint.fog = false;
@@ -62,6 +71,8 @@ export class Landmarks {
     this.lightMarks(0);
     this.marks(lighthouse);
     this.kit.build(this.group);
+    this.pointerKit.build(this.tidePointer);
+    this.group.add(this.tidePointer);
   }
 
   /** the ground, or the deck or floor standing on it */
@@ -114,6 +125,51 @@ export class Landmarks {
     this.kit.add(this.iron, cylinder(0.035, 0.035, 0.12, V(x, y + 1.44, z), [0, 0, 0], 6));
     this.colliders.circle(x, z, 0.3, y - 1, y + 2.2);
     this.points.set('bell', V(x, y, z));
+  }
+
+  /** the keeper's slate: a dark board with chalk lines, on a short post beside the keeper's house, facing the tower */
+  private slate([x, z]: V2, lighthouse: Lighthouse) {
+    const y = this.ground(x, z);
+    const turn = Math.atan2(lighthouse.lampPos.x - x, lighthouse.lampPos.z - z);
+    const fx = Math.sin(turn), fz = Math.cos(turn);
+    this.kit.add(this.wood, cylinder(0.05, 0.06, 1.3, V(x, y + 0.55, z), [0, 0, 0], 6, 1, 0.8));
+    this.kit.add(this.dark, box(0.62, 0.46, 0.04, V(x + fx * 0.07, y + 1.2, z + fz * 0.07), [0, turn, 0]));
+    for (const [up, width] of [[0.12, 0.44], [0.02, 0.36], [-0.1, 0.48]]) this.kit.add(this.paper, box(width, 0.022, 0.01, V(x + fx * 0.095, y + 1.2 + up, z + fz * 0.095), [0, turn, 0]));
+    this.colliders.circle(x, z, 0.14, y - 1, y + 1.5);
+    this.points.set('slate', V(x, y, z));
+  }
+
+  /**
+   * The keeper's tide post on the west beach: a tall post with a board of four marks (one to four studs, lowest at
+   * the bottom), a brass pointer that stands at the mark for the hour, and a tin box clamped under the lowest mark.
+   * The board faces east, up the beach, where the walk from the lighthouse comes down.
+   */
+  private tidePost([x, z]: V2) {
+    const y = this.ground(x, z);
+    const step = Landmarks.MARK_STEP, first = y + 1.0;
+    this.kit.add(this.wood, cylinder(0.09, 0.12, 3.1, V(x, y + 1.25, z), [0, 0, 0], 8, 1, 0.8));
+    this.kit.add(this.grey, box(0.05, 1.5, 0.34, V(x + 0.12, first + step * 1.5, z), [0, 0, 0], 1));
+    for (let mark = 0; mark < 4; mark++) {
+      this.kit.add(this.paper, box(0.012, 0.02, 0.3, V(x + 0.148, first + step * mark - 0.07, z), [0, 0, 0]));
+      for (let stud = 0; stud <= mark; stud++) this.kit.add(this.paper, box(0.014, 0.04, 0.04, V(x + 0.15, first + step * mark + 0.02, z + 0.12 - stud * 0.065), [0, 0, 0]));
+    }
+    this.kit.add(this.iron, box(0.16, 0.16, 0.22, V(x + 0.2, first - 0.28, z), [0, 0, 0], 1));
+    // the pointer: an arm across the board and a block riding the board's edge, built at the lowest mark
+    this.pointerKit.add(this.brass, box(0.03, 0.035, 0.44, V(x + 0.17, first + 0.02, z), [0, 0, 0]));
+    this.pointerKit.add(this.brass, box(0.07, 0.09, 0.06, V(x + 0.15, first + 0.02, z - 0.2), [0, 0, 0]));
+    this.pointerBase = first + 0.02;
+    this.colliders.circle(x, z, 0.24, y - 1, y + 2.8);
+    this.points.set('tidePost', V(x, y, z));
+  }
+
+  /** stand the tide post's pointer at a water mark, 1 (the lowest) to 4 */
+  setTide(mark: number) {
+    this.tidePointer.position.y = (mark - 1) * Landmarks.MARK_STEP;
+  }
+
+  /** the height above the sea the pointer stands at */
+  get pointerHeight() {
+    return this.pointerBase + this.tidePointer.position.y;
   }
 
   /** a lean-to of grey driftwood over a sea locker */

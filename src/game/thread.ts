@@ -9,6 +9,7 @@
  * can be failed: a ring that is not ready, or is wrong, returns the save it was given with a line saying why.
  */
 import { pickSpots } from './items';
+import { KEEPER_QUESTION, POST, SLATE, WALK_FINDS, isKeeperThing, keeperPage, linesKnown, noteRead, slateRead } from './keeper';
 import { rng, type Difficulty, type SaveData } from './Save';
 import { STEPS, type V2 } from './story';
 
@@ -42,7 +43,7 @@ export function isCrewFind(id: string) {
 
 /** the things that belong to this thread: shown on the questions page, never among the bag's other things */
 export function isThreadThing(id: string) {
-  return isCrewFind(id) || BELL.gives.includes(id);
+  return isCrewFind(id) || BELL.gives.includes(id) || isKeeperThing(id);
 }
 
 // ---- the code: who kept which watch, and how many bells each rang
@@ -135,6 +136,7 @@ export const CONFESSION: ThreadPage = {
 
 /** the page for a thread thing the player has, to be read again from the questions page */
 export function threadPage(save: Pick<SaveData, 'seed' | 'found' | 'made' | 'difficulty'>, id: string): ThreadPage | null {
+  if (isKeeperThing(id)) return keeperPage(save, id);
   if (BELL.gives.includes(id)) return save.made.includes(id) ? CONFESSION : null;
   return save.found.includes(id) ? findPage(save.seed, id, save.difficulty) : null;
 }
@@ -216,6 +218,16 @@ export interface CrewRow {
   hint: string;
 }
 
+export interface WalkRow {
+  id: string;
+  found: boolean;
+  name: string;
+  /** what the thing tells of the walk, told once it is found */
+  line: string;
+  /** where to look while the thing is still hidden */
+  hint: string;
+}
+
 export interface QuestionView {
   id: string;
   title: string;
@@ -227,6 +239,8 @@ export interface QuestionView {
   untold: boolean;
   /** the crew, for the ship's question */
   crew: CrewRow[] | null;
+  /** what the keeper left on the last walk, for the keeper's question */
+  walk: WalkRow[] | null;
   /** thread things that can be read again from here */
   reads: { id: string; label: string }[];
 }
@@ -247,8 +261,9 @@ interface Question {
 }
 
 /**
- * What is still unexplained. The first is answered by the keeper's log itself, the second by this thread; the third
- * is opened by the bell's answer and is for a later thread to tell.
+ * What is still unexplained. The first is answered by the keeper's log itself, the second by this thread, the third
+ * by the keeper's thread (keeper.ts); the last is opened by the bell's answer or the keeper's note and is for a later
+ * thread to tell.
  */
 export const QUESTIONS: Question[] = [
   {
@@ -272,10 +287,18 @@ export const QUESTIONS: Question[] = [
     answer: `She was ${SHIP}, and her captain was ${CAPTAIN}. Her crew were ${CREW.slice(0, -1).map((member) => member.name).join(', ')} and ${CREW[CREW.length - 1].name}. The captain took a seal coat that was not his, and the sea took his ship for it. Everyone aboard came safe to shore.`,
   },
   {
+    id: 'keeper',
+    title: KEEPER_QUESTION.title,
+    appears: (save) => linesKnown(save) > 0 || noteRead(save),
+    known: (save) => [...(slateRead(save) ? [KEEPER_QUESTION.slateFact] : []), ...WALK_FINDS.filter((find) => save.found.includes(find.id)).map((find) => find.walk)],
+    answered: noteRead,
+    answer: KEEPER_QUESTION.answer,
+  },
+  {
     id: 'coat',
     title: 'Whose seal coat was it, and where is it now?',
-    appears: told,
-    known: () => ['The captain hid it somewhere on this island.', 'He wrote that it must go back.'],
+    appears: (save) => told(save) || noteRead(save),
+    known: (save) => [...(told(save) ? ['The captain hid it somewhere on this island.', 'He wrote that it must go back.'] : []), ...(noteRead(save) ? [KEEPER_QUESTION.coatFact] : [])],
     answered: () => false,
     answer: '',
     untold: true,
@@ -287,7 +310,8 @@ export function questionsView(save: Told): QuestionView[] {
   const picked = pickSpots(save.seed);
   return QUESTIONS.filter((question) => question.appears(save)).map((question) => {
     const answered = question.answered(save);
-    const ship = question.id === 'ship';
+    const ship = question.id === 'ship', keeper = question.id === 'keeper';
+    const held = [...SLATE.gives, ...POST.gives].filter((id) => save.made.includes(id));
     return {
       id: question.id,
       title: question.title,
@@ -296,7 +320,8 @@ export function questionsView(save: Told): QuestionView[] {
       answer: answered ? question.answer : null,
       untold: !!question.untold,
       crew: ship ? CREW.map((member) => ({ id: member.id, found: save.found.includes(member.id), name: member.name, job: member.job, fate: member.fate, hint: picked.get(member.id)?.clue ?? '' })) : null,
-      reads: ship && answered ? BELL.gives.map((id) => ({ id, label: CONFESSION.title })) : [],
+      walk: keeper ? WALK_FINDS.map((find) => ({ id: find.id, found: save.found.includes(find.id), name: find.name, line: find.walk, hint: picked.get(find.id)?.clue ?? '' })) : null,
+      reads: ship && answered ? BELL.gives.map((id) => ({ id, label: CONFESSION.title })) : keeper ? held.map((id) => ({ id, label: SLATE.gives.includes(id) ? "The keeper's tide table" : "The keeper's last note" })) : [],
     };
   });
 }

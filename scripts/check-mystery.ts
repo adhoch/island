@@ -20,6 +20,12 @@ import {
 } from '../src/game/story';
 import { ISLETS, LIGHTHOUSE } from '../src/world/layout';
 import { holdable } from '../src/game/items';
+import { REST_UNTIL } from '../src/game/story';
+import { POST, SLATE, WALK_FINDS } from '../src/game/keeper';
+import {
+  KEEPER_NOTE, KEEPER_QUESTION, LINE_HOLDERS, POST_LINES, TIDE_PARTS, isKeeperThing, keeperPage, linesKnown, lowWater, partAt, postLines, postReading, readPost, readSlate, slatePage,
+  tideClue, tideLine, tideMark, tideMarks, walkFindPage,
+} from '../src/game/keeper';
 import {
   BELL, BELL_CHOICES, BELL_LINES, CAPTAIN, CONFESSION, CREW, QUESTIONS, SHIP, bellCode, bellCounts, bellLines, clueLine, crewClue, findPage, isThreadThing, needCrewLine,
   crewFound, questionsView, ringBell, threadPage, watchOrder,
@@ -121,7 +127,7 @@ criterion('S2', (problems) => {
 
 // ---- S3: every thing obtainable, every recipe makeable, a wrong pair changes nothing, places clear of hide spots
 criterion('S3', (problems) => {
-  const given = new Set([...STEPS.flatMap((step) => step.gives), ...CHEST.gives, ...BELL.gives]);
+  const given = new Set([...STEPS.flatMap((step) => step.gives), ...CHEST.gives, ...BELL.gives, ...SLATE.gives, ...POST.gives]);
   const outputs = new Set(RECIPES.map((recipe) => recipe.output));
   const hidden = new Set(ITEMS.map((item) => item.id));
   for (const made of MADE) if (!given.has(made.id) && !outputs.has(made.id)) problems.push(`${made.id} is neither given by a step nor made by a recipe`);
@@ -801,6 +807,8 @@ criterion('S37', (problems) => {
   const withCrew = (save: SaveData, count = CREW.length): SaveData => CREW.slice(0, count).reduce((next, member) => collectItem(next, member.id).save, save);
   const orders: number[][] = [];
   for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) for (let c = 0; c < 4; c++) for (let d = 0; d < 4; d++) if (new Set([a, b, c, d]).size === 4) orders.push([a, b, c, d]);
+  /** words no thread's text may hold */
+  const FRIGHTENING = ['dead', 'died', 'die', 'death', 'drown', 'drowned', 'blood', 'kill', 'killed', 'ghost', 'corpse', 'grave', 'murder', 'scream', 'monster', 'bones', 'skeleton'];
   /** every line of text the thread can show, for the checks on wording */
   const threadText = (seed: number) => [
     ...CREW.flatMap((member, index) => [member.name, member.job, member.fate, member.mark, clueLine(seed, index, 'easy'), clueLine(seed, index, 'hard'), findPage(seed, member.id, 'easy')!.text, findPage(seed, member.id, 'hard')!.text]),
@@ -830,7 +838,7 @@ criterion('S37', (problems) => {
   // ---- S62: the crew are data, one to a quarter, clear of everything else, and move nothing that was there before
   criterion('S62', (problems) => {
     const EARLIER = 17, SPOT_CLEAR = 8, AXIS_CLEAR = 8, PLACE_CLEAR = 6, BELL_NEAR = 40;
-    if (CREW.length !== 4 || ITEMS.length !== EARLIER + CREW.length || ITEMS.slice(EARLIER).map((item) => item.id).join() !== CREW.map((member) => member.id).join()) problems.push('the four crew finds are not the last four hidden things, in the crew\'s order');
+    if (CREW.length !== 4 || ITEMS.length !== 24 || ITEMS.slice(EARLIER).map((item) => item.id).join() !== [...CREW.map((member) => member.id), ...WALK_FINDS.map((find) => find.id)].join()) problems.push('the hidden things after the first seventeen are not the four crew finds and then the three walk finds, in order');
     const baselinePath = join(ROOT, '.claude/workplans/evidence/ship-thread/baseline-spots-17.json');
     if (!existsSync(baselinePath)) {
       problems.push(`baseline file missing: ${baselinePath}`);
@@ -905,7 +913,6 @@ criterion('S37', (problems) => {
   // ---- S63: the bell's code is fair on every seed, and each difficulty's clues give it
   criterion('S63', (problems) => {
     const SEEDS = 200, MIN_CODES = 20;
-    const FRIGHTENING = ['dead', 'died', 'die', 'death', 'drown', 'drowned', 'blood', 'kill', 'killed', 'ghost', 'corpse', 'grave', 'murder', 'scream', 'monster', 'bones', 'skeleton'];
     const codes = new Set<string>();
     let mostSentences = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
@@ -999,7 +1006,7 @@ criterion('S37', (problems) => {
 
   // ---- S65: the questions page is data: what is asked, what is known so far, what is answered
   criterion('S65', (problems) => {
-    if (QUESTIONS.length !== 3 || QUESTIONS.map((question) => question.id).join() !== 'gifts,ship,coat') problems.push(`the questions are ${QUESTIONS.map((question) => question.id)}, not gifts, ship, coat`);
+    if (QUESTIONS.length !== 4 || QUESTIONS.map((question) => question.id).join() !== 'gifts,ship,keeper,coat') problems.push(`the questions are ${QUESTIONS.map((question) => question.id)}, not gifts, ship, keeper, coat`);
     const fresh = start('easy');
     const atStart = questionsView(fresh);
     if (atStart.length !== 1 || atStart[0].id !== 'gifts' || atStart[0].answered || atStart[0].answer !== null) problems.push('a fresh save does not show one open question, the gifts');
@@ -1048,6 +1055,308 @@ criterion('S37', (problems) => {
     const shown = [...QUESTIONS.flatMap((question) => [question.title, question.answer, ...question.known(everything)]), ...CREW.map((member) => member.fate), ...CREW.map((member) => member.job)];
     for (const text of shown) if (NUMBER_WORDS.test(text)) problems.push(`a number in the questions page's text: ${text}`);
     return `${QUESTIONS.length} questions (${QUESTIONS.map((question) => question.id).join(', ')}); a fresh save shows one, open; the first gains ${facts} facts along the log and is answered once the shelter step (${shelterDone}) is done; each crew find adds one fact to the ship's question (1 to ${CREW.length} checked); the bell's answer names ${CAPTAIN}, ${SHIP}, the seal coat and all ${CREW.length} crew (five names) and lets the confession be read again; the third question opens then, is never answered and is marked as not yet told, also on a hand-made save with the confession and no finds; ${shown.length} lines of question and fate text hold no figure and no number word`;
+  });
+
+  // ================= the keeper's thread (S73 to S76)
+  const walkItems = ITEMS.filter((item) => WALK_FINDS.some((find) => find.id === item.id));
+  const withWalk = (save: SaveData, count = WALK_FINDS.length): SaveData => WALK_FINDS.slice(0, count).reduce((next, find) => collectItem(next, find.id).save, save);
+  const withTable = (save: SaveData): SaveData => readSlate(withWalk(save)).save;
+  const sentencesIn = (text: string) => (text.match(/[.!?]"?(\s|$)/g) ?? []).length;
+  /** every line of text the keeper's thread can show, for the checks on wording */
+  const keeperText = (seed: number) => [
+    ...WALK_FINDS.flatMap((find) => [find.name, find.walk, find.look, find.page, walkFindPage(seed, find.id, 'easy')!.text, walkFindPage(seed, find.id, 'hard')!.text]),
+    ...walkItems.flatMap((item) => [item.name, item.blurb, ...item.spots.map((spot) => spot.clue)]),
+    ...LINE_HOLDERS.flatMap((_, holder) => [tideLine(seed, holder, 'easy'), tideLine(seed, holder, 'hard')]),
+    slatePage(seed, 'easy').text, slatePage(seed, 'hard').text, KEEPER_NOTE.heading, KEEPER_NOTE.title, KEEPER_NOTE.text, ...Object.values(POST_LINES), ...Object.values(KEEPER_QUESTION),
+  ];
+
+  // ---- S73: the keeper's last walk is data, in order from the lighthouse to the post, clear of everything, and moves nothing older
+  criterion('S73', (problems) => {
+    const EARLIER = 21, SPOT_CLEAR = 8, PLACE_CLEAR = 6, USE_CLEAR = 5.5, LAST_NEAR = 60, SLATE_NEAR = 20, WEST = -740;
+    const ids = [...ITEMS.map((item) => item.id), ...MADE.map((made) => made.id)];
+    if (new Set(ids).size !== ids.length) problems.push('two things share an id');
+    if (WALK_FINDS.length !== 3 || ITEMS.length !== 24 || ITEMS.slice(EARLIER).map((item) => item.id).join() !== WALK_FINDS.map((find) => find.id).join()) problems.push('the three walk finds are not hidden things 21 to 23, in walk order');
+    const baselinePath = join(ROOT, 'scripts/baselines/spots-21.json');
+    if (!existsSync(baselinePath)) {
+      problems.push(`baseline file missing: ${baselinePath}`);
+      return '';
+    }
+    const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as { ids: string[]; spots: Record<string, Record<string, V2>> };
+    if (ITEMS.slice(0, EARLIER).map((item) => item.id).join() !== baseline.ids.join()) problems.push('the first 21 hidden things are not the baseline\'s, in order');
+    const seeds = Object.keys(baseline.spots);
+    if (seeds.length !== 200) problems.push(`the baseline holds ${seeds.length} seeds, not 200`);
+    for (const seed of seeds) {
+      const picked = pickSpots(Number(seed));
+      for (const [id, at] of Object.entries(baseline.spots[seed])) if (picked.get(id)?.at.join() !== at.join()) problems.push(`seed ${seed}: ${id} moved from ${at} to ${picked.get(id)?.at}`);
+    }
+    // every place a player uses: nothing new may crowd one
+    const used: { id: string; at: V2 }[] = [
+      ...Object.entries(PLACES).map(([id, place]) => ({ id, at: place.at as V2 })), ...RESTS, ...MOORINGS.map((mooring) => ({ id: mooring.id, at: mooring.at })),
+      ...MARKS.map((mark) => ({ id: mark.id, at: mark.at })), { id: 'the chest', at: CHEST.at }, { id: 'the bell', at: BELL.at }, { id: 'the slate', at: SLATE.at }, { id: 'the post', at: POST.at },
+    ];
+    const lighthouse = LIGHTHOUSE.p as V2;
+    let spotClear = Infinity, placeClear = Infinity, fewestSpots = Infinity, lastFar = 0;
+    WALK_FINDS.forEach((find, index) => {
+      const item = ITEMS.find((entry) => entry.id === find.id);
+      if (!find.name || !find.walk || !find.look || !find.page) problems.push(`${find.id} lacks a name or its lines`);
+      if (!item) {
+        problems.push(`${find.id} is not a hidden thing`);
+        return;
+      }
+      if (kindOf(item) !== 'story' || holdable(item)) problems.push(`${item.id} is not a story thing, or can be held`);
+      if (RECIPES.some((recipe) => recipe.inputs.includes(item.id) || recipe.output === item.id)) problems.push(`${item.id} is in a recipe`);
+      if (!isThreadThing(item.id) || !isKeeperThing(item.id)) problems.push(`${item.id} is not marked as a thread thing`);
+      fewestSpots = Math.min(fewestSpots, item.spots.length);
+      if (item.spots.length < 2) problems.push(`${item.id} has ${item.spots.length} spots (needs 2)`);
+      const before = index ? ITEMS.find((entry) => entry.id === WALK_FINDS[index - 1].id) : undefined;
+      for (const spot of item.spots) {
+        const at = spot.at as V2;
+        for (const earlier of before?.spots ?? []) {
+          if (distance(at, lighthouse) <= distance(earlier.at as V2, lighthouse)) problems.push(`${item.id} spot ${at} is no farther from the lighthouse than ${before!.id} spot ${earlier.at}`);
+          if (distance(at, POST.at) >= distance(earlier.at as V2, POST.at)) problems.push(`${item.id} spot ${at} is no nearer the post than ${before!.id} spot ${earlier.at}`);
+        }
+        if (index === WALK_FINDS.length - 1) {
+          lastFar = Math.max(lastFar, distance(at, POST.at));
+          if (distance(at, POST.at) > LAST_NEAR) problems.push(`${item.id} spot ${at} is ${distance(at, POST.at).toFixed(0)} m from the post (at most ${LAST_NEAR} m)`);
+        }
+        for (const other of ITEMS.filter((entry) => entry.id !== item.id)) {
+          for (const otherSpot of other.spots) {
+            const d = distance(at, otherSpot.at as V2);
+            spotClear = Math.min(spotClear, d);
+            if (d < SPOT_CLEAR) problems.push(`${item.id} spot ${at} is ${d.toFixed(1)} m from a ${other.id} spot (needs ${SPOT_CLEAR} m)`);
+          }
+        }
+        for (const place of used) {
+          const d = distance(at, place.at);
+          placeClear = Math.min(placeClear, d);
+          if (d < PLACE_CLEAR) problems.push(`${item.id} spot ${at} is ${d.toFixed(1)} m from ${place.id} (needs ${PLACE_CLEAR} m)`);
+        }
+      }
+      const collected = collectItem({ ...start('easy'), equipped: 'sword', found: ['sword'] }, item.id).save;
+      if (collected.equipped !== 'sword') problems.push(`picking up ${item.id} changed what is in the hand`);
+    });
+    for (const id of [...SLATE.gives, ...POST.gives]) {
+      const made = thing(id);
+      if (!made || kindOf(made) !== 'story' || holdable(made) || !isThreadThing(id) || RECIPES.some((recipe) => recipe.inputs.includes(id) || recipe.output === id)) problems.push(`${id} is not a story thing that cannot be held or joined`);
+    }
+    if (HIDDEN_WEAPONS.length !== 7) problems.push(`${HIDDEN_WEAPONS.length} hidden weapons, not 7`);
+    const bench = RESTS.find((rest) => rest.id === 'keeperBench')!;
+    const slateFromBench = distance(SLATE.at, bench.at);
+    if (slateFromBench > SLATE_NEAR) problems.push(`the slate is ${slateFromBench.toFixed(1)} m from the keeper's bench (at most ${SLATE_NEAR} m)`);
+    if (!(POST.at[0] < WEST)) problems.push(`the post at x ${POST.at[0]} is not west of ${WEST}`);
+    let useClear = Infinity;
+    for (const [name, at] of [['the slate', SLATE.at], ['the post', POST.at]] as [string, V2][]) {
+      for (const place of used.filter((entry) => entry.id !== name)) {
+        const d = distance(at, place.at);
+        useClear = Math.min(useClear, d);
+        if (d < USE_CLEAR) problems.push(`${name} is ${d.toFixed(1)} m from ${place.id} (needs ${USE_CLEAR} m)`);
+      }
+      for (const item of ITEMS) for (const spot of item.spots) if (distance(at, spot.at as V2) < PLACE_CLEAR) problems.push(`${name} is under ${PLACE_CLEAR} m from a ${item.id} spot`);
+    }
+    for (const difficulty of ['easy', 'hard'] as const) if (!/\bpost\b/.test(slatePage(1, difficulty).text) || !/\bwest beach\b/.test(slatePage(1, difficulty).text)) problems.push(`the slate's ${difficulty} page does not say the post is on the west beach`);
+    return `${WALK_FINDS.length} walk finds as hidden things ${EARLIER} to ${ITEMS.length - 1} of ${ITEMS.length} (kind story, not holdable, in no recipe), fewest spots ${fewestSpots} (needs 2), each later find farther from the lighthouse and nearer the post; the last find's farthest spot is ${lastFar.toFixed(1)} m from the post (at most ${LAST_NEAR}); nearest other thing's spot ${spotClear.toFixed(1)} m (needs ${SPOT_CLEAR}), nearest use place ${placeClear.toFixed(1)} m (needs ${PLACE_CLEAR}); the first ${EARLIER} things lie where the tracked baseline has them for ${seeds.length} seeds; the slate is ${slateFromBench.toFixed(1)} m from the keeper's bench (at most ${SLATE_NEAR}), the post at x ${POST.at[0]} (west of ${WEST}), slate and post at least ${useClear.toFixed(1)} m from every other use place (needs ${USE_CLEAR}); the slate's page names the post on the west beach on both difficulties; ${HIDDEN_WEAPONS.length} weapons`;
+  });
+
+  // ---- S74: the tide is fair, and its table can be worked out
+  criterion('S74', (problems) => {
+    const SEEDS = 200, MIN_EACH = 20, MIN_TABLES = 20, NOTE_SENTENCES = 8;
+    // the parts cover the day once
+    for (let quarter = 0; quarter < 96; quarter++) {
+      const hour = quarter / 4;
+      const inside = TIDE_PARTS.filter((part) => (part.from < part.to ? hour >= part.from && hour < part.to : hour >= part.from || hour < part.to));
+      if (inside.length !== 1 || TIDE_PARTS[partAt(hour)] !== inside[0]) problems.push(`hour ${hour} is in ${inside.length} parts of the day`);
+    }
+    if (partAt(24) !== partAt(0)) problems.push('hour 24 is not hour 0');
+    TIDE_PARTS.forEach((part, index) => {
+      if (partAt(part.wait) !== index) problems.push(`${part.id}'s wait hour ${part.wait} is not inside it`);
+    });
+    if (TIDE_PARTS[0].wait !== REST_UNTIL.morning || TIDE_PARTS[3].wait !== REST_UNTIL.night) problems.push('morning and night are not waited for as a rest waits for them');
+    const lowIn = [0, 0, 0, 0], tables = new Set<string>();
+    let mostSentences = 0;
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      const marks = tideMarks(seed);
+      if ([...marks].sort().join() !== '1,2,3,4') problems.push(`seed ${seed}: the marks are ${marks}`);
+      tables.add(marks.join());
+      lowIn[marks.indexOf(1)]++;
+      for (let quarter = 0; quarter <= 96; quarter++) {
+        const hour = quarter / 4;
+        if (tideMark(seed, hour) !== marks[partAt(hour)]) problems.push(`seed ${seed}: hour ${hour} shows mark ${tideMark(seed, hour)}`);
+        if (lowWater(seed, hour) !== (tideMark(seed, hour) === 1)) problems.push(`seed ${seed}: low water is wrong at hour ${hour}`);
+      }
+      // Hard: no line states a mark; the three steps fit one table only, the dealt one
+      const steps = [1, 2, 3].map((holder) => tideClue(seed, holder, 'hard'));
+      const slate = tideClue(seed, 0, 'hard');
+      if (slate.mark !== null || slate.step !== null || steps.some((clue, index) => clue.mark !== null || clue.step === null || clue.part !== index + 1)) problems.push(`seed ${seed}: a Hard line states a mark, or a find's line has no step`);
+      const fits = orders.map((order) => order.map((value) => value + 1)).filter((table) => steps.every((clue) => table[clue.part] - table[clue.part - 1] === clue.step));
+      if (fits.length !== 1 || fits[0].join() !== marks.join()) problems.push(`seed ${seed}: Hard's steps fit ${fits.length} tables`);
+      LINE_HOLDERS.forEach((_, holder) => {
+        const easy = tideClue(seed, holder, 'easy'), easyLine = tideLine(seed, holder, 'easy'), hardLine = tideLine(seed, holder, 'hard');
+        if (easy.part !== holder || easy.mark !== marks[holder] || !easyLine.includes(TIDE_PARTS[holder].name) || !new RegExp(`\\bmark ${marks[holder]}\\b`).test(easyLine)) problems.push(`seed ${seed}: the Easy line ${holder} does not state its part and mark: ${easyLine}`);
+        if (holder && /\bmark \d/.test(hardLine)) problems.push(`seed ${seed}: the Hard line ${holder} states a mark: ${hardLine}`);
+        if (holder && !new RegExp(`\\b${Math.abs(marks[holder] - marks[holder - 1])} marks?\\b`).test(hardLine)) problems.push(`seed ${seed}: the Hard line ${holder} does not state its step: ${hardLine}`);
+      });
+      WALK_FINDS.forEach((find, index) => {
+        for (const difficulty of ['easy', 'hard'] as const) {
+          const page = walkFindPage(seed, find.id, difficulty)!;
+          if (!page.text.includes(tideLine(seed, index + 1, difficulty).slice(0, -1)) || !page.title || !page.heading) problems.push(`seed ${seed}: ${find.id}'s ${difficulty} page lacks its line or title`);
+        }
+        const sentences = sentencesIn(walkFindPage(seed, find.id, 'easy')!.text);
+        mostSentences = Math.max(mostSentences, sentences);
+        if (sentences > 2) problems.push(`seed ${seed}: ${find.id}'s Easy page is ${sentences} sentences`);
+      });
+      for (const difficulty of ['easy', 'hard'] as const) {
+        const lines = postLines({ ...withTable(start(difficulty)), seed });
+        if (lines.length !== 4) problems.push(`seed ${seed}: the post's ${difficulty} page shows ${lines.length} lines`);
+        if (difficulty === 'easy' && (lines.filter((line) => /lowest/.test(line)).length !== 1 || !/lowest/.test(lines[marks.indexOf(1)]) || lines.some((line, part) => !line.includes(`mark ${marks[part]}`)))) problems.push(`seed ${seed}: the post's Easy page does not show the table and its lowest part`);
+        if (difficulty === 'hard' && lines.some((line, holder) => !line.includes(tideLine(seed, holder, 'hard').slice(0, -1)))) problems.push(`seed ${seed}: the post's Hard page does not show the four lines`);
+      }
+    }
+    if (Math.min(...lowIn) < MIN_EACH) problems.push(`low water falls in the parts ${lowIn} times (each needs ${MIN_EACH})`);
+    if (tables.size < MIN_TABLES) problems.push(`only ${tables.size} different tables (needs ${MIN_TABLES})`);
+    const noteSentences = sentencesIn(KEEPER_NOTE.text);
+    if (!KEEPER_NOTE.text.includes('seal coat') || !/\brocks\b/.test(KEEPER_NOTE.text) || !/did not get back/.test(KEEPER_NOTE.text) || noteSentences > NOTE_SENTENCES) problems.push('the note does not name the seal coat and the rocks, say the keeper did not get back, or is too long');
+    const frightening = keeperText(1).filter((text) => FRIGHTENING.some((word) => new RegExp(`\\b${word}\\b`, 'i').test(text)));
+    if (frightening.length) problems.push(`frightening words in: ${frightening.join(' | ')}`);
+    return `${SEEDS} seeds: the marks are 1 to 4 each once; every quarter hour of the day lies in exactly 1 of ${TIDE_PARTS.length} parts and shows that part's mark; each wait hour is inside its part; low water falls in the parts ${lowIn.join(', ')} times (smallest ${Math.min(...lowIn)}, needs ${MIN_EACH}); ${tables.size} different tables (needs ${MIN_TABLES}); Hard's lines state no mark and their three steps fit exactly 1 of ${orders.length} tables, the dealt one, on every seed; Easy lines state part and mark; the longest Easy find page is ${mostSentences} sentences (at most 2); the note is ${noteSentences} sentences (at most ${NOTE_SENTENCES}) and names the seal coat and the rocks; no frightening word in ${keeperText(1).length} texts`;
+  });
+
+  // ---- S75: the slate and the post refuse without loss, give once, and never touch the log or the bell
+  criterion('S75', (problems) => {
+    const lines: string[] = [];
+    for (const difficulty of ['easy', 'hard'] as const) {
+      const fresh = start(difficulty);
+      const marks = tideMarks(fresh.seed), low = marks.indexOf(1);
+      const hours = [0, 3.75, 6.5, 12, 17.5, 20.5, 23.75];
+      // fewer than four lines: the reading, how many are known, the way to the slate, and no wait
+      for (let known = 0; known < LINE_HOLDERS.length; known++) {
+        const save = known === 0 ? fresh : readSlate(withWalk(fresh, known - 1)).save;
+        if (linesKnown(save) !== known) problems.push(`${difficulty}: a save meant to know ${known} lines knows ${linesKnown(save)}`);
+        for (const hour of hours) {
+          for (const wait of [undefined, low]) {
+            const outcome = readPost(save, hour, wait);
+            if (outcome.save !== save || outcome.ok || outcome.choose || outcome.gave.length || outcome.hour !== null) problems.push(`${difficulty}: with ${known} lines the post did not just tell its reading`);
+            if (!outcome.line.startsWith(postReading(save.seed, hour)) || !outcome.line.includes(`${known} of the 4`) || !outcome.line.includes(POST_LINES.slate)) problems.push(`${difficulty}: with ${known} lines the post's line lacks the reading, the count or the way to the slate: ${outcome.line}`);
+          }
+        }
+      }
+      for (const hour of hours) if (!postReading(fresh.seed, hour).includes(TIDE_PARTS[partAt(hour)].id) || !postReading(fresh.seed, hour).includes(`mark ${tideMark(fresh.seed, hour)}`)) problems.push(`${difficulty}: the reading at hour ${hour} does not name the part and its mark`);
+      // finds alone, without the slate, are three lines
+      if (linesKnown(withWalk(fresh)) !== 3 || readPost(withWalk(fresh), 12).choose) problems.push(`${difficulty}: the finds without the slate open the post's page`);
+      // the slate
+      const slate = readSlate(fresh);
+      if (slate.gave.join() !== 'tideTable' || slate.save.made.filter((id) => id === 'tideTable').length !== 1 || slate.save.step !== fresh.step || slate.save.found !== fresh.found) problems.push(`${difficulty}: the slate did not give its table once`);
+      const slateAgain = readSlate(slate.save);
+      if (slateAgain.save !== slate.save || slateAgain.gave.length || slateAgain.page.text !== slate.page.text) problems.push(`${difficulty}: a second read of the slate changed the save or the page`);
+      // four lines
+      const ready = withTable(fresh);
+      const ask = readPost(ready, 12);
+      if (ask.save !== ready || ask.ok || !ask.choose || ask.hour !== null || ask.line !== postReading(ready.seed, 12)) problems.push(`${difficulty}: with four lines the post did not ask which part to wait for`);
+      let wrongs = 0;
+      TIDE_PARTS.forEach((part, index) => {
+        if (index === low) return;
+        wrongs++;
+        const outcome = readPost(ready, 12, index);
+        if (outcome.save !== ready || outcome.ok || outcome.choose || outcome.gave.length || outcome.hour !== part.wait || !outcome.line.includes(POST_LINES.wrong) || !outcome.line.includes(`mark ${marks[index]}`)) problems.push(`${difficulty}: a wait until ${part.id} was not refused with the same save, its hour and its own line`);
+      });
+      for (const wait of [-1, 4, 1.5]) if (readPost(ready, 12, wait).save !== ready || readPost(ready, 12, wait).hour !== null) problems.push(`${difficulty}: a wait for part ${wait} changed something`);
+      // low water, also when the hour is already in that part
+      for (const hour of [12, (TIDE_PARTS[low].from + 0.25) % 24]) {
+        const opened = readPost(ready, hour, low);
+        if (!opened.ok || opened.gave.join() !== 'keeperNote' || opened.save.made.filter((id) => id === 'keeperNote').length !== 1 || opened.hour !== TIDE_PARTS[low].wait) problems.push(`${difficulty}: waiting for low water from hour ${hour} did not give the note once and set the hour`);
+      }
+      const opened = readPost(ready, 12, low);
+      const { made: _made, ...restBefore } = ready;
+      const { made: _madeAfter, ...restAfter } = opened.save;
+      if (JSON.stringify(restBefore) !== JSON.stringify(restAfter)) problems.push(`${difficulty}: the post changed more than the bag`);
+      for (const wait of [undefined, low, (low + 1) % 4]) {
+        const again = readPost(opened.save, 12, wait);
+        if (again.save !== opened.save || again.ok || again.choose || again.hour !== null || !again.line.includes(POST_LINES.empty)) problems.push(`${difficulty}: after the note the post gave something, moved the clock or did not say the box is empty`);
+      }
+      if (has(opened.save).filter((id) => holdable(thing(id)!)).length || !has(opened.save).includes('keeperNote') || !has(opened.save).includes('tideTable')) problems.push(`${difficulty}: the note and the table are not in the bag, or something can be held`);
+      // pages: none before the thing is had, each after
+      if (keeperPage(fresh, 'tideTable') || keeperPage(ready, 'keeperNote') || keeperPage(fresh, WALK_FINDS[0].id) || keeperPage(opened.save, 'keeperNote') !== KEEPER_NOTE || !keeperPage(opened.save, 'tideTable') || WALK_FINDS.some((find) => !keeperPage(opened.save, find.id))) problems.push(`${difficulty}: a keeper page is readable too early, or not readable when held`);
+      // the bell is as it was: nothing in this thread counts as a crew find or rings it
+      if (crewFound(opened.save) || opened.save.made.includes('confession') || ringBell(opened.save).line !== ringBell(fresh).line) problems.push(`${difficulty}: the keeper's thread changed the bell`);
+      // the log, played to its end: with this thread untouched, finished first, and with both threads finished first
+      const untouched = finishLog(fresh, problems, `${difficulty}, keeper thread untouched`);
+      if (linesKnown(untouched) || untouched.made.includes('keeperNote')) problems.push(`${difficulty}: the log gave a keeper thing`);
+      const first = finishLog(opened.save, problems, `${difficulty}, keeper thread finished first`);
+      if (first.step !== untouched.step || !first.made.includes('keeperNote')) problems.push(`${difficulty}: the log ends differently with the keeper's thread finished first`);
+      const both = finishLog(ringBell(withCrew(opened.save), bellCode(opened.save.seed)).save, problems, `${difficulty}, both threads finished first`);
+      if (both.step !== untouched.step || !both.made.includes('keeperNote') || !both.made.includes('confession')) problems.push(`${difficulty}: the log ends differently with both threads finished first`);
+      const last = readPost(withTable(untouched), 12, low);
+      if (!last.ok || last.save.step !== untouched.step) problems.push(`${difficulty}: the keeper's thread cannot be finished after the log`);
+      lines.push(`${difficulty}: 0 to 3 lines give the reading, "n of the 4" and the way to the slate with the same save at ${hours.length} hours; the slate gives its table once; four lines ask for a wait; all ${wrongs} waits that are not low water keep the save, set their hour and say "${POST_LINES.wrong}"; waiting until ${TIDE_PARTS[low].id} (mark 1) gives the note once and nothing else changes; afterwards the box is empty; the log ends at step ${untouched.step} with the thread untouched, finished first and with the ship's thread`);
+    }
+    return lines.join('. ');
+  });
+
+  // ---- S76: the keeper's question grows with what is found, and the coat's facts follow who told them
+  criterion('S76', (problems) => {
+    const fresh = start('easy');
+    const ids = (save: SaveData) => questionsView(save).map((question) => question.id).join();
+    const keeperOf = (save: SaveData) => questionsView(save).find((question) => question.id === 'keeper');
+    const coatOf = (save: SaveData) => questionsView(save).find((question) => question.id === 'coat');
+    if (QUESTIONS.map((question) => question.id).join() !== 'gifts,ship,keeper,coat') problems.push(`the questions are ${QUESTIONS.map((question) => question.id)}`);
+    if (keeperOf(fresh)) problems.push('a fresh save shows the keeper\'s question');
+    for (const save of playThrough('easy', problems)) if (keeperOf(save) || coatOf(save)) problems.push(`step ${save.step}: the log alone shows the keeper's question or the coat's`);
+    // the slate alone
+    const slateOnly = readSlate(fresh).save;
+    const bySlate = keeperOf(slateOnly);
+    if (!bySlate || bySlate.answered || bySlate.answer !== null || bySlate.known.length !== 1 || !/\bwest beach\b/.test(bySlate.known[0]) || bySlate.reads.map((read) => read.id).join() !== 'tideTable') problems.push('the slate alone does not open the keeper\'s question with one fact naming the west beach, and the slate to read again');
+    // each find alone, and the finds in any order
+    for (const find of WALK_FINDS) {
+      const alone = keeperOf(collectItem(fresh, find.id).save);
+      if (!alone || alone.answered || alone.known.join() !== find.walk || alone.reads.length) problems.push(`${find.id} alone does not open the keeper's question with its one fact`);
+    }
+    for (let known = 1; known <= WALK_FINDS.length; known++) {
+      const found = [...WALK_FINDS].reverse().slice(0, known);
+      const save = found.reduce((next, find) => collectItem(next, find.id).save, slateOnly);
+      const keeper = keeperOf(save);
+      if (!keeper || keeper.answered || keeper.answer !== null || keeper.known.length !== known + 1) problems.push(`${known} finds and the slate: the keeper's question does not show ${known + 1} facts, unanswered`);
+      else {
+        if (keeper.walk?.length !== WALK_FINDS.length || keeper.walk.filter((row) => row.found).length !== known) problems.push(`${known} finds: the rows do not show ${known} of ${WALK_FINDS.length}`);
+        if (found.some((find) => !keeper.known.includes(find.walk))) problems.push(`${known} finds: a found thing's fact is not told`);
+        if (keeper.walk?.some((row) => !row.found && !row.hint)) problems.push(`${known} finds: a thing still hidden has no hint`);
+        if (keeper.walk?.some((row) => walkFindPage(save.seed, row.id, 'easy')!.text.includes(row.line) || walkFindPage(save.seed, row.id, 'hard')!.text.includes(row.line))) problems.push(`${known} finds: a row's fact is the find's page text`);
+      }
+      if (coatOf(save)) problems.push(`${known} finds: the coat's question shows before the bell or the note`);
+    }
+    // the note: answers it; a hand-made save with the note alone shows it answered
+    const low = tideMarks(fresh.seed).indexOf(1);
+    const noted = readPost(withTable(fresh), 12, low).save;
+    for (const [label, save] of [['after the note', noted], ['a hand-made save with the note alone', { ...fresh, made: ['keeperNote'] }]] as [string, SaveData][]) {
+      const keeper = keeperOf(save);
+      if (!keeper?.answered || keeper.answer !== KEEPER_QUESTION.answer) problems.push(`${label}: the keeper's question is not answered`);
+      else if (!keeper.reads.some((read) => read.id === 'keeperNote') || keeper.reads.some((read) => !save.made.includes(read.id))) problems.push(`${label}: the note cannot be read again, or something not held can`);
+    }
+    if (keeperOf(noted)?.reads.map((read) => read.id).join() !== 'tideTable,keeperNote') problems.push('after the note the slate and the note are not both offered');
+    if (keeperOf(withTable(fresh))?.answered) problems.push('four lines answer the keeper\'s question without the note');
+    // the coat's question, by who told of it
+    const belled = ringBell(withCrew(fresh), bellCode(fresh.seed)).save;
+    const bothTold = ringBell(withCrew(noted), bellCode(noted.seed)).save;
+    const bellFacts = coatOf(belled)?.known ?? [];
+    const coatCases: [string, SaveData, string[]][] = [['the bell only', belled, bellFacts], ['the note only', noted, [KEEPER_QUESTION.coatFact]], ['both', bothTold, [...bellFacts, KEEPER_QUESTION.coatFact]]];
+    if (bellFacts.length !== 2 || bellFacts.includes(KEEPER_QUESTION.coatFact)) problems.push(`after the bell only the coat's question holds ${bellFacts.length} facts`);
+    for (const [label, save, facts] of coatCases) {
+      const coat = coatOf(save);
+      if (!coat || coat.answered || coat.answer !== null || !coat.untold || coat.known.join('|') !== facts.join('|')) problems.push(`${label}: the coat's question does not show its ${facts.length} facts, open and not yet told`);
+      if (questionsView(save).filter((question) => question.id === 'coat').length !== 1) problems.push(`${label}: the coat's question shows more than once`);
+    }
+    // the ship's question does not change with this thread
+    const shipOf = (save: SaveData) => JSON.stringify(questionsView(save).find((question) => question.id === 'ship'));
+    if (shipOf(belled) !== shipOf(bothTold) || shipOf(withCrew(fresh, 2)) !== shipOf(withCrew(noted, 2)) || questionsView(noted).some((question) => question.id === 'ship')) problems.push('the ship\'s question changes with the keeper\'s thread');
+    if (ids(bothTold) !== 'gifts,ship,keeper,coat') problems.push(`with both threads finished the page shows ${ids(bothTold)}`);
+    // nothing on the page gives the table away
+    const NUMBER_WORDS = /\d|\b(one|two|three|four|first|second|third|fourth|once|twice)\b/i;
+    const TABLE_WORDS = /\b(morning|midday|evening|night|mark|marks|low|high)\b/i;
+    const keeperQuestion = QUESTIONS.find((question) => question.id === 'keeper')!, coatQuestion = QUESTIONS.find((question) => question.id === 'coat')!;
+    const rows = keeperOf(slateOnly)!.walk!.flatMap((row) => [row.name, row.line, row.hint]);
+    const factsAndRows = [...keeperQuestion.known(bothTold), ...rows, ...walkItems.flatMap((item) => item.spots.map((spot) => spot.clue))];
+    const shown = [keeperQuestion.title, keeperQuestion.answer, ...coatQuestion.known(bothTold), ...factsAndRows, ...keeperOf(noted)!.reads.map((read) => read.label)];
+    for (const text of shown) if (NUMBER_WORDS.test(text)) problems.push(`a number in the questions page's text: ${text}`);
+    for (const text of factsAndRows) if (TABLE_WORDS.test(text)) problems.push(`a word of the tide table in a keeper fact or row: ${text}`);
+    return `${QUESTIONS.length} questions (${QUESTIONS.map((question) => question.id).join(', ')}); the keeper's is absent on a fresh save and through the log, opens with the slate alone (1 fact, the west beach), with any 1 of ${WALK_FINDS.length} finds alone and with the note alone (answered); 1 fact per find in any order (up to ${WALK_FINDS.length + 1} with the slate), rows with hints; only the note answers it, and then the slate and the note can be read again; the coat's question shows ${coatCases.map(([label, , facts]) => `${facts.length} facts after ${label}`).join(', ')}, never answered; the ship's question is the same with and without the keeper's things; no figure or number word in ${shown.length} texts, no part of the day, mark, low or high in ${factsAndRows.length} facts and rows`;
   });
 }
 

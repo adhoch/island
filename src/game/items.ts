@@ -306,6 +306,40 @@ export const ITEMS: ItemDef[] = [
       { at: [450, 400], clue: 'At the far east end of the south shore trail.' },
     ],
   },
+  // what the keeper left on a last walk from the lighthouse down to the west beach, in that order (keeper.ts)
+  {
+    id: 'keeperLantern',
+    name: "Keeper's Lantern",
+    blurb: 'A cold lantern with a page of a tide book folded inside.',
+    kind: 'story',
+    grip: HELD,
+    spots: [
+      { at: [-296, -120], clue: 'Beside the trail, a little way down from the lighthouse.' },
+      { at: [-247, -159], clue: 'On the trail under the mountain top, where it starts to climb.' },
+    ],
+  },
+  {
+    id: 'keeperStick',
+    name: "Keeper's Walking Stick",
+    blurb: 'A walking stick, worn smooth, with a page of a tide book tied round it.',
+    kind: 'story',
+    grip: HELD,
+    spots: [
+      { at: [-398, 70], clue: 'In the jungle north of the village, just off the trail.' },
+      { at: [-430, 100], clue: 'West of the trail, where the jungle opens out.' },
+    ],
+  },
+  {
+    id: 'keeperBoots',
+    name: "Keeper's Boots",
+    blurb: 'Boots stood side by side, with a page of a tide book rolled up in the left boot.',
+    kind: 'story',
+    grip: HELD,
+    spots: [
+      { at: [-735, 165], clue: 'On the grass above the west beach.' },
+      { at: [-742, 188], clue: 'Above the sand on the far west shore.' },
+    ],
+  },
 ];
 
 /** things with no hiding place: made by combining, or given by the keeper's log (see story.ts) */
@@ -331,6 +365,8 @@ export const MADE: Thing[] = [
   { id: 'raft', name: 'Raft', blurb: 'Your own raft. It waits in the water by the nearest mooring post.', kind: 'part', grip: HELD },
   { id: 'sail', name: 'Sail', blurb: "The captain's old sail. With it up, the raft goes much faster.", kind: 'part', grip: HELD },
   { id: 'confession', name: "Captain's Confession", blurb: "What the ship's bell was keeping: the captain's own words.", kind: 'story', grip: HELD },
+  { id: 'tideTable', name: "Keeper's Tide Table", blurb: "The line of the tide table chalked on the keeper's slate.", kind: 'story', grip: HELD },
+  { id: 'keeperNote', name: "Keeper's Last Note", blurb: "What the tin box on the tide post was keeping: the keeper's own words.", kind: 'story', grip: HELD },
 ];
 
 export const RECIPES: Recipe[] = [

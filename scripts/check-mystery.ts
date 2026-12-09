@@ -1087,6 +1087,7 @@ criterion('S37', (problems) => {
     if (seeds.length !== 200) problems.push(`the baseline holds ${seeds.length} seeds, not 200`);
     for (const seed of seeds) {
       const picked = pickSpots(Number(seed));
+      if (Object.keys(baseline.spots[seed]).length !== baseline.ids.length) problems.push(`seed ${seed}: the baseline holds ${Object.keys(baseline.spots[seed]).length} things, not ${baseline.ids.length}`);
       for (const [id, at] of Object.entries(baseline.spots[seed])) if (picked.get(id)?.at.join() !== at.join()) problems.push(`seed ${seed}: ${id} moved from ${at} to ${picked.get(id)?.at}`);
     }
     // every place a player uses: nothing new may crowd one
@@ -1194,6 +1195,7 @@ criterion('S37', (problems) => {
         if (easy.part !== holder || easy.mark !== marks[holder] || !easyLine.includes(TIDE_PARTS[holder].name) || !new RegExp(`\\bmark ${marks[holder]}\\b`).test(easyLine)) problems.push(`seed ${seed}: the Easy line ${holder} does not state its part and mark: ${easyLine}`);
         if (holder && /\bmark \d/.test(hardLine)) problems.push(`seed ${seed}: the Hard line ${holder} states a mark: ${hardLine}`);
         if (holder && !new RegExp(`\\b${Math.abs(marks[holder] - marks[holder - 1])} marks?\\b`).test(hardLine)) problems.push(`seed ${seed}: the Hard line ${holder} does not state its step: ${hardLine}`);
+        if (holder && !new RegExp(`\\b${marks[holder] > marks[holder - 1] ? 'rises' : 'falls'}\\b`).test(hardLine)) problems.push(`seed ${seed}: the Hard line ${holder} does not say which way the water goes: ${hardLine}`);
       });
       WALK_FINDS.forEach((find, index) => {
         for (const difficulty of ['easy', 'hard'] as const) {

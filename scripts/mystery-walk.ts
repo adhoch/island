@@ -2955,7 +2955,7 @@ async function checkKeeper(difficulty: 'easy' | 'hard') {
   state = await keeperState();
   let lock = await lockSeen();
   if (!state.locking || lock.kind !== 'tide' || lock.buttons.join() !== parts.map((part) => part.name).join() || lock.lines.join('|') !== keeper.postLines(ready).join('|') || !lock.sub.startsWith(keeper.postReading(SEED, 12))) s78.push(`with four lines the post's page shows ${lock.buttons.length} buttons (${lock.buttons}), "${lock.sub}", lines "${lock.lines.join(' / ')}"`);
-  let smallest = Infinity;
+  let smallest = Infinity, overlapping = 0;
   {
     await page.setViewportSize({ width: 640, height: 360 });
     await wait(400);
@@ -2971,7 +2971,11 @@ async function checkKeeper(difficulty: 'easy' | 'hard') {
     for (const box of boxes) {
       smallest = Math.min(smallest, box.right - box.left, box.bottom - box.top);
       if (box.left < 0 || box.top < 0 || box.right > 640 || box.bottom > 360) s78.push(`at 640 x 360 a wait button lies outside the screen (${box.left.toFixed(0)}, ${box.top.toFixed(0)} to ${box.right.toFixed(0)}, ${box.bottom.toFixed(0)})`);
-      for (const button of touch) if (box.left < button.right && button.left < box.right && box.top < button.bottom && button.top < box.bottom) s78.push(`at 640 x 360 a wait button lies under the ${button.label} touch button`);
+      for (const button of touch) {
+        if (!(box.left < button.right && button.left < box.right && box.top < button.bottom && button.top < box.bottom)) continue;
+        overlapping++;
+        s78.push(`at 640 x 360 a wait button lies under the ${button.label} touch button`);
+      }
     }
     if (!(smallest >= 44)) s78.push(`at 640 x 360 the smallest wait button is ${smallest.toFixed(0)} px`);
     await page.setViewportSize({ width: 1280, height: 720 });
@@ -3170,7 +3174,7 @@ async function checkKeeper(difficulty: 'easy' | 'hard') {
   if (s77.length) for (const problem of s77) fail('S77', `${tag} ${problem}`);
   else pass('S77', `${tag} seed ${SEED}: the ${walkIds.length} walk finds lie at their seeded spots on ground the player stands on; E picks each up and opens its own page with its line of the table, E and G do nothing while it is open; the questions page counts 1, 2 and 3 of ${walkIds.length}; the slate is stood beside at height ${bySlate.pos[1].toFixed(2)} m (the summit is at ${summit.toFixed(2)}, within 1), E opens its page and a second E opens it again with the save unchanged; the weapons' count stays "${countBefore}"; the bag's cards list none of the ${keeperIds.length} thread things; the smallest Read button is ${readSize.toFixed(0)} px (needs 44) and each opens the same title and words`);
   if (s78.length) for (const problem of s78) fail('S78', `${tag} ${problem}`);
-  else pass('S78', `${tag} the post is stood beside ${byPost.pos[1].toFixed(2)} m above the sea (0.3 to 4); the pointer stands at ${heights.map((height, index) => `${height.toFixed(2)} m for mark ${index + 1}`).join(', ')}, the same anywhere in a part; with 0 and 3 lines E says the reading and how many are known and opens no page; with four the page has 4 buttons, the smallest ${smallest.toFixed(0)} px (needs 44) at 640 x 360, inside the screen and clear of the touch buttons, and shows the ${difficulty} lines, then the ${other} ones after a switch; closing it changes nothing; waits that are not low water: ${waited.join(', ')}, each saying the box stays shut with the save kept; night after the wait until night ${nights.night.toFixed(2)} (above 0.5), after the wait until morning ${nights.morning.toFixed(2)} (below 0.5); from hour ${inside}, inside low water, choosing ${parts[low].id} sets hour ${parts[low].wait} and opens the note, which answers the question; a later E says the box is empty; a new hunt hides the finds again, forgets the slate and deals a table`);
+  else pass('S78', `${tag} the post is stood beside ${byPost.pos[1].toFixed(2)} m above the sea (0.3 to 4); the pointer stands at ${new Set(heights.map((height) => height.toFixed(2))).size} different heights (${heights.map((height, index) => `${height.toFixed(2)} m for mark ${index + 1}`).join(', ')}), the same anywhere in a part; with 0 and 3 lines E says the reading and how many are known and opens no page; with four the page has 4 buttons, the smallest ${smallest.toFixed(0)} px (needs 44) at 640 x 360, inside the screen, ${overlapping} of them overlapping a touch button's box, and shows the ${difficulty} lines, then the ${other} ones after a switch; closing it changes nothing; waits that are not low water: ${waited.join(', ')}, each saying the box stays shut with the save kept; night after the wait until night ${nights.night.toFixed(2)} (above 0.5), after the wait until morning ${nights.morning.toFixed(2)} (below 0.5); from hour ${inside}, inside low water, choosing ${parts[low].id} sets hour ${parts[low].wait} and opens the note, which answers the question; a later E says the box is empty; a new hunt hides the finds again, forgets the slate and deals a table`);
   if (s79.length) for (const problem of s79) fail('S79', `${tag} ${problem}`);
   else pass('S79', `${tag} the same ${lights.length} light uuids from each load to its end; pipelines before>after: ${compiled.join('; ')}; saves in the shape of dd2cdf8 load unchanged with no keeper thing: ${loadedLines.join(', ')}; a hand-made save with the note alone shows the question answered; no page errors`);
 }

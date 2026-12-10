@@ -19,6 +19,8 @@ import {
   chestCode, decode, distance, encode, entrySigns, entryText, headingToBearing, lockAnswer, lockChoices, pictureClue, pointBearing, pointName, type V2,
 } from '../src/game/story';
 import { ISLETS, LIGHTHOUSE } from '../src/world/layout';
+import { CAVE } from '../src/game/cave';
+import { loadHeightfield } from './lib/heightfield-node';
 import { holdable } from '../src/game/items';
 import { REST_UNTIL } from '../src/game/story';
 import { POST, SLATE, WALK_FINDS } from '../src/game/keeper';
@@ -1711,6 +1713,31 @@ criterion('S37', (problems) => {
     for (const clip of played) if (!clips.includes(clip)) problems.push(`a mode plays ${clip}, which the file lacks`);
     for (const clip of clips) if (!played.has(clip)) problems.push(`the file holds ${clip}, which no mode plays`);
     return `seal.glb: ${bytes.length} bytes (${(bytes.length / 1048576).toFixed(2)} MiB, limit 2.5), 1 skinned mesh of ${triangles} triangles (limit ${MAX_TRIANGLES}), ${gltf.skins?.[0]?.joints.length} joints, ${clips.length} clips (the twelve named, each played by a mode), ${images.length} images all KTX2`;
+  });
+}
+
+// ---- the sea cave and the choice (cave.ts)
+{
+  const field = await loadHeightfield();
+
+  // ---- S100: the real cliff takes the cave's mouth
+  criterion('S100', (problems) => {
+    const CLIFF = 8, DEEP = 1.5, CLEAR = 40;
+    const [x, z] = CAVE.at, sx = Math.sin(CAVE.out), sz = Math.cos(CAVE.out);
+    let cliff = -Infinity, shallowest = Infinity;
+    for (let back = 1; back <= 12; back++) cliff = Math.max(cliff, field.height(x - sx * back, z - sz * back));
+    for (let front = 3; front <= 12; front++) shallowest = Math.min(shallowest, field.waterLevel(x + sx * front, z + sz * front) - field.height(x + sx * front, z + sz * front));
+    if (cliff < CLIFF) problems.push(`the ground behind the mouth rises only ${cliff.toFixed(1)} m`);
+    if (shallowest < DEEP) problems.push(`the sea in front is only ${shallowest.toFixed(1)} m deep`);
+    if (Math.abs(field.height(x, z)) > 1) problems.push(`the mouth stands ${field.height(x, z).toFixed(1)} m from the sea's height`);
+    const used: { id: string; at: V2 }[] = [
+      ...Object.entries(PLACES).map(([id, place]) => ({ id, at: place.at as V2 })), ...RESTS, ...MOORINGS.map((mooring) => ({ id: mooring.id, at: mooring.at })),
+      ...MARKS.map((mark) => ({ id: mark.id, at: mark.at })), { id: 'the chest', at: CHEST.at }, { id: 'the bell', at: BELL.at }, { id: 'the slate', at: SLATE.at }, { id: 'the post', at: POST.at },
+      { id: 'the flat rock', at: ROCK.at }, ...ITEMS.flatMap((item) => item.spots.map((spot) => ({ id: item.id, at: spot.at as V2 }))),
+    ];
+    const nearest = used.map((place) => ({ id: place.id, gap: Math.hypot(place.at[0] - x, place.at[1] - z) })).sort((a, b) => a.gap - b.gap)[0];
+    if (nearest.gap < CLEAR) problems.push(`${nearest.id} is ${nearest.gap.toFixed(0)} m from the mouth`);
+    return `the mouth at ${x},${z}: the cliff behind rises ${cliff.toFixed(1)} m within 12 m (needs ${CLIFF}); the sea 3 to 12 m in front is ${shallowest.toFixed(1)} m deep at its shallowest (needs ${DEEP}); of ${used.length} moorings, landmarks and hide spots the nearest is ${nearest.id}, ${nearest.gap.toFixed(0)} m off (needs ${CLEAR})`;
   });
 }
 

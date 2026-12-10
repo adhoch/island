@@ -191,7 +191,7 @@ export const SEAL = {
   leaveAt: 30,
   stayMost: 50,
   /** her own water before she has answered, and where she comes ashore: both off the west beach */
-  home: [-802, 178] as V2,
+  home: [-812, 178] as V2,
   landing: [-768, 178] as V2,
 };
 

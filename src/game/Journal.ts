@@ -44,10 +44,11 @@ export interface MarkView {
  * `letters` shows each sign's letter on its button (Hard: the stone's half of the key); `answer` is drawn above to
  * be copied (Easy). Marks: `pictures` gives each choice its picture and, on Easy, the place it stands for. The ship's
  * bell: each choice is a number of bells to ring, and `lines` are what the crew's things say, shown above the slots.
- * The tide post: one choice, a part of the day to wait for, each button showing its word from `labels`.
+ * The tide post: one choice, a part of the day to wait for, each button showing its word from `labels`. The bone
+ * whistle: each choice is a hole to play, and `lines` are the halves of the tune that are known.
  */
 export interface LockView {
-  kind: 'signs' | 'marks' | 'bell' | 'tide';
+  kind: 'signs' | 'marks' | 'bell' | 'tide' | 'whistle';
   title: string;
   sub: string;
   choices: number[];
@@ -134,6 +135,10 @@ const CSS = `
   #hunt .page[data-lock="bell"] .choices button { min-width: 56px; min-height: 56px; }
   #hunt .page[data-lock="bell"] .choices b { display: block; font-size: 22px; }
   #hunt .page[data-lock="bell"] .slots b { font-size: 20px; }
+  #hunt .page[data-lock="whistle"] .choices button { min-width: 64px; min-height: 56px; }
+  #hunt .page[data-lock="whistle"] .choices b { display: block; font-size: 22px; }
+  #hunt .page[data-lock="whistle"] .slots b { font-size: 20px; }
+  #hunt .page.lock[data-lock="whistle"] .choices { max-width: 150px; }
   #hunt .page[data-lock="tide"] .choices button { min-width: 104px; min-height: 56px; }
   #hunt .page[data-lock="tide"] .choices b { display: block; font-size: 17px; }
   #hunt .page.lock[data-lock="tide"] .choices { max-width: 230px; }
@@ -678,7 +683,7 @@ export class Journal {
     this.openOn('lock');
     this.page.dataset.lock = lock.kind;
     const code: number[] = [];
-    const face = (choice: number) => (lock.kind === 'tide' ? el('b', lock.labels?.[choice] ?? '') : lock.kind === 'bell' ? el('b', String(choice)) : lock.pictures ? markPicture(lock.pictures[choice].picture) : signDrawing(choice));
+    const face = (choice: number) => (lock.kind === 'tide' ? el('b', lock.labels?.[choice] ?? '') : lock.kind === 'bell' || lock.kind === 'whistle' ? el('b', String(choice)) : lock.pictures ? markPicture(lock.pictures[choice].picture) : signDrawing(choice));
     const slots = el('div', '', 'slots');
     const choices = el('div', '', 'choices');
     const fill = () => {
@@ -693,7 +698,7 @@ export class Journal {
       const button = el('button');
       button.dataset.lock = String(choice);
       button.append(face(choice));
-      const label = lock.kind === 'tide' ? null : lock.kind === 'bell' ? (choice === 1 ? 'bell' : 'bells') : lock.pictures ? lock.pictures[choice].label : lock.letters ? String.fromCharCode(65 + choice) : null;
+      const label = lock.kind === 'tide' ? null : lock.kind === 'whistle' ? (choice === lock.choices[0] ? 'low' : choice === lock.choices[lock.choices.length - 1] ? 'high' : null) : lock.kind === 'bell' ? (choice === 1 ? 'bell' : 'bells') : lock.pictures ? lock.pictures[choice].label : lock.letters ? String.fromCharCode(65 + choice) : null;
       if (label) button.append(label);
       button.addEventListener('click', () => {
         code.push(choice);

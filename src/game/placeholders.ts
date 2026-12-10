@@ -357,6 +357,15 @@ function keeperBoots() {
   return g;
 }
 
+// the bone whistle (follower.ts): a pale tube lying on the sand with four dark holes, from materials made above
+
+function whistle() {
+  const g = new THREE.Group();
+  part(g, cyl(0.022, 0.24), mat(CREAM, 0.9), [0, 0.03, 0], [0, 0, Math.PI / 2]);
+  for (let hole = 0; hole < 4; hole++) part(g, box(0.018, 0.008, 0.018), mat(DARK_WOOD), [-0.06 + hole * 0.04, 0.052, 0]);
+  return g;
+}
+
 const BUILDERS: Record<string, () => THREE.Group> = {
   slingshot, sword, trident, boomerang, bow,
   spear, shield, stick, cord, hook, quiver, driftwood, rag,
@@ -367,6 +376,7 @@ const BUILDERS: Record<string, () => THREE.Group> = {
   logs: () => logs(), rope, plank, handle, hull, paddle, raft, sail,
   cookSpoon, lookoutCap, carpenterMallet, boyCup,
   keeperLantern, keeperStick, keeperBoots,
+  whistle,
 };
 
 /** the stand-in for an item id (a plain stick for ids without a builder) */

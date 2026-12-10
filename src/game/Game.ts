@@ -25,6 +25,7 @@ import type { Lighthouse } from '../world/Lighthouse';
 import { ITEMS, MADE, HIDDEN_WEAPONS, has, holdable, kindOf, pickSpots, thing, type ItemDef, type HideSpot, type Thing } from './items';
 import { BELL_CHOICES, bellLines, isCrewFind, isThreadThing, questionsView, ringBell, threadPage, type ThreadPage } from './thread';
 import { POST_CHOICES, TIDE_PARTS, isWalkFind, postLines, readPost, readSlate, tideMark } from './keeper';
+import { HOLES, WHISTLE, blowWhistle, hasWhistle, whistleLines } from './follower';
 import { buildPlaceholder } from './placeholders';
 import { Journal, type JournalEntry, type LockView, type LogEntry } from './Journal';
 import { Compass } from './Compass';
@@ -109,6 +110,7 @@ type Target =
   | { kind: 'bell'; prompt: string; distance: number }
   | { kind: 'slate'; prompt: string; distance: number }
   | { kind: 'post'; prompt: string; distance: number }
+  | { kind: 'rock'; prompt: string; distance: number }
   | { kind: 'board'; prompt: string; distance: number }
   | { kind: 'mooring'; mooring: Mooring; prompt: string; distance: number }
   | { kind: 'stepOff'; prompt: string; distance: number };
@@ -152,6 +154,8 @@ export class Game {
   private beepIn = 0;
   /** bell strokes asked of the sound so far, counted whether or not anything can be heard (for the test harness) */
   private strokes = 0;
+  /** whistle notes asked of the sound so far, counted as the bell's strokes are */
+  private toots = 0;
   private fwd = new THREE.Vector3();
   private ringMat: THREE.MeshBasicNodeMaterial;
   private shaftMat: THREE.MeshBasicNodeMaterial;
@@ -333,7 +337,8 @@ export class Game {
     const bell = this.landmarks.points.get('bell')!;
     const bellDistance = this.reach(bell);
     if (closer(bellDistance) && Math.abs(p.y - bell.y) <= LEVEL) best = { kind: 'bell', prompt: "Ring the ship's bell", distance: bellDistance };
-    for (const [id, kind, prompt] of [['slate', 'slate', "Read the keeper's slate"], ['tidePost', 'post', 'Read the tide post']] as const) {
+    const rockPrompt = hasWhistle(this.save) ? 'Play the bone whistle' : 'Look at the flat rock';
+    for (const [id, kind, prompt] of [['slate', 'slate', "Read the keeper's slate"], ['tidePost', 'post', 'Read the tide post'], ['sealRock', 'rock', rockPrompt]] as const) {
       const at = this.landmarks.points.get(id)!;
       const distance = this.reach(at);
       if (closer(distance) && Math.abs(p.y - at.y) <= LEVEL) best = { kind, prompt, distance };
@@ -356,6 +361,7 @@ export class Game {
     else if (target.kind === 'bell') this.ring();
     else if (target.kind === 'slate') this.readSlate();
     else if (target.kind === 'post') this.readPost();
+    else if (target.kind === 'rock') this.blow();
     else if (target.kind === 'board') this.board();
     else if (target.kind === 'stepOff') this.stepOff();
     else if (target.kind === 'mooring') this.callRaft(target.mooring);
@@ -414,6 +420,8 @@ export class Game {
       tidePost: at(this.landmarks.points.get('tidePost')!),
       pointer: { y: this.landmarks.pointerHeight, mark: tideMark(this.save.seed, this.d.tod.hour) },
       hour: this.d.tod.hour,
+      /** the follower's thread: the flat rock, the whistle notes sounded so far, and the halves of the tune its page would show */
+      whistle: { rock: at(this.landmarks.points.get('sealRock')!), notes: this.toots, lines: whistleLines(this.save) },
     };
   }
 
@@ -523,9 +531,9 @@ export class Game {
     this.world.remove(p.group);
     this.pickups = this.pickups.filter((q) => q !== p);
     this.equip(this.save.equipped, false);
-    const page = isCrewFind(p.def.id) || isWalkFind(p.def.id) ? threadPage(this.save, p.def.id) : null;
+    const page = isCrewFind(p.def.id) || isWalkFind(p.def.id) || p.def.id === WHISTLE ? threadPage(this.save, p.def.id) : null;
     if (page) {
-      // something the crew or the keeper left: its page opens to be read, as a page of the log does
+      // something the crew or the keeper left, or the whistle: its page opens to be read, as a page of the log does
       this.fanfare();
       this.changed();
       this.openThreadPage(page);
@@ -933,7 +941,7 @@ export class Game {
     this.journal.openPage({ title: page.title, text: page.text, clue: null, signs: null }, page.heading);
   }
 
-  /** read again, from the questions page, a thread thing: what the crew or the keeper left, the confession, the slate, the note */
+  /** read again, from the questions page, a thread thing: what the crew or the keeper left, the confession, the slate, the note, the whistle, the seal's answer */
   private read(id: string) {
     const page = threadPage(this.save, id);
     if (page) this.openThreadPage(page);
@@ -1010,6 +1018,42 @@ export class Game {
     this.changed();
     const page = threadPage(this.save, outcome.gave[0]);
     if (page) this.openThreadPage(page);
+  }
+
+  // ---- the follower's thread
+
+  /**
+   * Play the bone whistle from the flat rock. Without the whistle the rock is only looked at. With it the rock opens
+   * the tune's page: each tap sounds that hole's note, and the fourth tries the tune. The right tune, played by
+   * someone who has read both halves of it, brings the seal; the first time, that gives her answer.
+   */
+  private blow(notes?: number[]) {
+    const outcome = blowWhistle(this.save, notes);
+    if (outcome.choose) {
+      const easy = this.save.difficulty === 'easy';
+      this.journal.openLock({
+        kind: 'whistle', title: 'The bone whistle', choices: HOLES, slots: HOLES.length, letters: false, answer: null, pictures: null, lines: whistleLines(this.save),
+        sub: easy ? 'Play the four notes of her tune in order. Tap a hole to play its note.' : 'Play the four notes of her tune in order. Work out each note from the one before it.',
+      }, (set) => this.blow(set), (hole) => this.toot(hole));
+      return;
+    }
+    if (!outcome.ok || !outcome.gave.length) {
+      this.journal.tell(outcome.line);
+      return;
+    }
+    this.save = outcome.save;
+    this.fanfare();
+    this.changed();
+    const page = threadPage(this.save, outcome.gave[0]);
+    if (page) this.openThreadPage(page);
+  }
+
+  /** one note of the whistle: a clear tone with a breath of the octave above, higher for a higher hole */
+  private toot(hole: number) {
+    this.toots += 1;
+    const pitch = [587, 698, 784, 932][hole - 1] ?? 587;
+    this.blip(pitch, 0, 0.5, 0.09);
+    this.blip(pitch * 2, 0, 0.3, 0.02);
   }
 
   /** `count` strokes of the bell, one after another: each a low note and two fainter, higher partials that die away */

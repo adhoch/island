@@ -18,6 +18,7 @@ import { PLACES, RESTS, type V2 } from './story';
 import { CHEST, MARKS, MOORINGS } from './voyage';
 import { BELL } from './thread';
 import { POST, SLATE } from './keeper';
+import { ROCK } from './follower';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
@@ -62,6 +63,7 @@ export class Landmarks {
     this.shipBell(BELL.at);
     this.slate(SLATE.at, lighthouse);
     this.tidePost(POST.at);
+    this.sealRock(ROCK.at);
     this.paint.transparent = true;
     this.paint.depthWrite = false;
     this.paint.fog = false;
@@ -160,6 +162,15 @@ export class Landmarks {
     this.pointerBase = first + 0.02;
     this.colliders.circle(x, z, 0.24, y - 1, y + 2.8);
     this.points.set('tidePost', V(x, y, z));
+  }
+
+  /** the flat rock at the waterline of the west beach, where the whistle is played: a low, wide stone with a step */
+  private sealRock([x, z]: V2) {
+    const y = Math.max(this.ground(x, z), 0);
+    this.kit.add(this.stone, cylinder(0.95, 1.15, 0.5, V(x, y + 0.15, z), [0, 0.3, 0], 9, 1.5, 0.9));
+    this.kit.add(this.stone, cylinder(0.5, 0.62, 0.3, V(x + 0.75, y + 0.02, z + 0.55), [0, 1.1, 0], 7, 1.5, 0.8));
+    this.colliders.circle(x, z, 1.0, y - 1, y + 0.4);
+    this.points.set('sealRock', V(x, y, z));
   }
 
   /** stand the tide post's pointer at a water mark, 1 (the lowest) to 4 */

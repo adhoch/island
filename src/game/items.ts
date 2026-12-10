@@ -340,6 +340,18 @@ export const ITEMS: ItemDef[] = [
       { at: [-742, 188], clue: 'Above the sand on the far west shore.' },
     ],
   },
+  {
+    id: 'whistle',
+    name: 'Bone Whistle',
+    blurb: 'A small whistle made of bone, with four holes. Words are scratched along its side.',
+    kind: 'story',
+    grip: HELD,
+    spots: [
+      { at: [158, -483], clue: 'On the sand of the little cove in the north, near the water.' },
+      { at: [618, -74], clue: 'On the sand of the long beach in the east, near the water.' },
+      { at: [-357, 375], clue: 'On the sand of the wide bay in the south-west, near the water.' },
+    ],
+  },
 ];
 
 /** things with no hiding place: made by combining, or given by the keeper's log (see story.ts) */
@@ -367,6 +379,7 @@ export const MADE: Thing[] = [
   { id: 'confession', name: "Captain's Confession", blurb: "What the ship's bell was keeping: the captain's own words.", kind: 'story', grip: HELD },
   { id: 'tideTable', name: "Keeper's Tide Table", blurb: "The line of the tide table chalked on the keeper's slate.", kind: 'story', grip: HELD },
   { id: 'keeperNote', name: "Keeper's Last Note", blurb: "What the tin box on the tide post was keeping: the keeper's own words.", kind: 'story', grip: HELD },
+  { id: 'sealAnswer', name: 'The Seal on the Sand', blurb: 'What came to the whistle, and what she wants.', kind: 'story', grip: HELD },
 ];
 
 export const RECIPES: Recipe[] = [

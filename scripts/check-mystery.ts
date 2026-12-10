@@ -23,13 +23,17 @@ import { holdable } from '../src/game/items';
 import { REST_UNTIL } from '../src/game/story';
 import { POST, SLATE, WALK_FINDS } from '../src/game/keeper';
 import {
-  KEEPER_NOTE, KEEPER_QUESTION, LINE_HOLDERS, POST_LINES, TIDE_PARTS, isKeeperThing, keeperPage, linesKnown, lowWater, partAt, postLines, postReading, readPost, readSlate, slatePage,
+  KEEPER_NOTE, KEEPER_QUESTION, LINE_HOLDERS, POST_LINES, TIDE_PARTS, isKeeperThing, keeperPage, linesKnown, lowWater, notePage, partAt, postLines, postReading, readPost, readSlate, slatePage,
   tideClue, tideLine, tideMark, tideMarks, walkFindPage,
 } from '../src/game/keeper';
 import {
   BELL, BELL_CHOICES, BELL_LINES, CAPTAIN, CONFESSION, CREW, QUESTIONS, SHIP, bellCode, bellCounts, bellLines, clueLine, crewClue, findPage, isThreadThing, needCrewLine,
-  crewFound, questionsView, ringBell, threadPage, watchOrder,
+  confessionPage, crewFound, questionsView, ringBell, threadPage, watchOrder,
 } from '../src/game/thread';
+import {
+  FOLLOWER_QUESTION, HOLES, LANDING_MODES, ROCK, SEAL, SEAL_ANSWER, SEAL_CLIPS, LAND_IDLES, WHISTLE, WHISTLE_LINES, WHISTLE_PAGE, blowWhistle, followerPage, isFollowerThing, needTuneLine, sealDrawn, sealStart, sealStep,
+  tune, tuneHalvesKnown, tuneLine, tuneSentence, whistleLines, type SealState,
+} from '../src/game/follower';
 
 const ROOT = join(import.meta.dirname, '..');
 let failed = false;
@@ -127,7 +131,7 @@ criterion('S2', (problems) => {
 
 // ---- S3: every thing obtainable, every recipe makeable, a wrong pair changes nothing, places clear of hide spots
 criterion('S3', (problems) => {
-  const given = new Set([...STEPS.flatMap((step) => step.gives), ...CHEST.gives, ...BELL.gives, ...SLATE.gives, ...POST.gives]);
+  const given = new Set([...STEPS.flatMap((step) => step.gives), ...CHEST.gives, ...BELL.gives, ...SLATE.gives, ...POST.gives, ...ROCK.gives]);
   const outputs = new Set(RECIPES.map((recipe) => recipe.output));
   const hidden = new Set(ITEMS.map((item) => item.id));
   for (const made of MADE) if (!given.has(made.id) && !outputs.has(made.id)) problems.push(`${made.id} is neither given by a step nor made by a recipe`);
@@ -838,7 +842,7 @@ criterion('S37', (problems) => {
   // ---- S62: the crew are data, one to a quarter, clear of everything else, and move nothing that was there before
   criterion('S62', (problems) => {
     const EARLIER = 17, SPOT_CLEAR = 8, AXIS_CLEAR = 8, PLACE_CLEAR = 6, BELL_NEAR = 40;
-    if (CREW.length !== 4 || ITEMS.length !== 24 || ITEMS.slice(EARLIER).map((item) => item.id).join() !== [...CREW.map((member) => member.id), ...WALK_FINDS.map((find) => find.id)].join()) problems.push('the hidden things after the first seventeen are not the four crew finds and then the three walk finds, in order');
+    if (CREW.length !== 4 || ITEMS.length !== 25 || ITEMS.slice(EARLIER).map((item) => item.id).join() !== [...CREW.map((member) => member.id), ...WALK_FINDS.map((find) => find.id), WHISTLE].join()) problems.push('the hidden things after the first seventeen are not the four crew finds and then the three walk finds, in order');
     const baselinePath = join(ROOT, '.claude/workplans/evidence/ship-thread/baseline-spots-17.json');
     if (!existsSync(baselinePath)) {
       problems.push(`baseline file missing: ${baselinePath}`);
@@ -998,7 +1002,7 @@ criterion('S37', (problems) => {
       const last = ringBell(withCrew(untouched), bellCode(untouched.seed));
       if (!last.ok || last.save.step !== untouched.step) problems.push(`${difficulty}: the thread cannot be finished after the log`);
       // every thread page the player has can be read again; none before it is had
-      if (threadPage(ready, 'confession') || threadPage(fresh, CREW[0].id) || threadPage(rung.save, 'confession') !== CONFESSION || CREW.some((member) => !threadPage(rung.save, member.id))) problems.push(`${difficulty}: a thread page is readable too early, or not readable once had`);
+      if (threadPage(ready, 'confession') || threadPage(fresh, CREW[0].id) || threadPage(rung.save, 'confession')?.text !== confessionPage(rung.save.seed, difficulty).text || !confessionPage(rung.save.seed, difficulty).text.startsWith(CONFESSION.text) || CREW.some((member) => !threadPage(rung.save, member.id))) problems.push(`${difficulty}: a thread page is readable too early, or not readable once had`);
       lines.push(`${difficulty}: 0 to 3 finds refuse with the same save and a line saying how many are known; four finds ask for the watches; all ${wrongs} wrong orders refuse with the same save and "${BELL_LINES.wrong}"; the right order (${code.join('-')}) adds the confession once, step unchanged; a second ring gives nothing ("${BELL_LINES.toldAll}"); the log finishes at step ${untouched.step} with the thread untouched, finished first, and finished after`);
     }
     return lines.join('. ');
@@ -1006,7 +1010,7 @@ criterion('S37', (problems) => {
 
   // ---- S65: the questions page is data: what is asked, what is known so far, what is answered
   criterion('S65', (problems) => {
-    if (QUESTIONS.length !== 4 || QUESTIONS.map((question) => question.id).join() !== 'gifts,ship,keeper,coat') problems.push(`the questions are ${QUESTIONS.map((question) => question.id)}, not gifts, ship, keeper, coat`);
+    if (QUESTIONS.length !== 5 || QUESTIONS.map((question) => question.id).join() !== 'gifts,ship,keeper,follower,coat') problems.push(`the questions are ${QUESTIONS.map((question) => question.id)}, not gifts, ship, keeper, follower, coat`);
     const fresh = start('easy');
     const atStart = questionsView(fresh);
     if (atStart.length !== 1 || atStart[0].id !== 'gifts' || atStart[0].answered || atStart[0].answer !== null) problems.push('a fresh save does not show one open question, the gifts');
@@ -1075,7 +1079,7 @@ criterion('S37', (problems) => {
     const EARLIER = 21, SPOT_CLEAR = 8, PLACE_CLEAR = 6, USE_CLEAR = 5.5, LAST_NEAR = 60, SLATE_NEAR = 20, WEST = -740;
     const ids = [...ITEMS.map((item) => item.id), ...MADE.map((made) => made.id)];
     if (new Set(ids).size !== ids.length) problems.push('two things share an id');
-    if (WALK_FINDS.length !== 3 || ITEMS.length !== 24 || ITEMS.slice(EARLIER).map((item) => item.id).join() !== WALK_FINDS.map((find) => find.id).join()) problems.push('the three walk finds are not hidden things 21 to 23, in walk order');
+    if (WALK_FINDS.length !== 3 || ITEMS.length !== 25 || ITEMS.slice(EARLIER, EARLIER + WALK_FINDS.length).map((item) => item.id).join() !== WALK_FINDS.map((find) => find.id).join()) problems.push('the three walk finds are not hidden things 21 to 23, in walk order');
     const baselinePath = join(ROOT, 'scripts/baselines/spots-21.json');
     if (!existsSync(baselinePath)) {
       problems.push(`baseline file missing: ${baselinePath}`);
@@ -1155,7 +1159,7 @@ criterion('S37', (problems) => {
       for (const item of ITEMS) for (const spot of item.spots) if (distance(at, spot.at as V2) < PLACE_CLEAR) problems.push(`${name} is under ${PLACE_CLEAR} m from a ${item.id} spot`);
     }
     for (const difficulty of ['easy', 'hard'] as const) if (!/\bpost\b/.test(slatePage(1, difficulty).text) || !/\bwest beach\b/.test(slatePage(1, difficulty).text)) problems.push(`the slate's ${difficulty} page does not say the post is on the west beach`);
-    return `${WALK_FINDS.length} walk finds as hidden things ${EARLIER} to ${ITEMS.length - 1} of ${ITEMS.length} (kind story, not holdable, in no recipe), fewest spots ${fewestSpots} (needs 2), each later find farther from the lighthouse and nearer the post; the last find's farthest spot is ${lastFar.toFixed(1)} m from the post (at most ${LAST_NEAR}); nearest other thing's spot ${spotClear.toFixed(1)} m (needs ${SPOT_CLEAR}), nearest use place ${placeClear.toFixed(1)} m (needs ${PLACE_CLEAR}); the first ${EARLIER} things lie where the tracked baseline has them for ${seeds.length} seeds; the slate is ${slateFromBench.toFixed(1)} m from the keeper's bench (at most ${SLATE_NEAR}), the post at x ${POST.at[0]} (west of ${WEST}), slate and post at least ${useClear.toFixed(1)} m from every other use place (needs ${USE_CLEAR}); the slate's page names the post on the west beach on both difficulties; ${HIDDEN_WEAPONS.length} weapons`;
+    return `${WALK_FINDS.length} walk finds as hidden things ${EARLIER} to ${EARLIER + WALK_FINDS.length - 1} of ${ITEMS.length} (kind story, not holdable, in no recipe), fewest spots ${fewestSpots} (needs 2), each later find farther from the lighthouse and nearer the post; the last find's farthest spot is ${lastFar.toFixed(1)} m from the post (at most ${LAST_NEAR}); nearest other thing's spot ${spotClear.toFixed(1)} m (needs ${SPOT_CLEAR}), nearest use place ${placeClear.toFixed(1)} m (needs ${PLACE_CLEAR}); the first ${EARLIER} things lie where the tracked baseline has them for ${seeds.length} seeds; the slate is ${slateFromBench.toFixed(1)} m from the keeper's bench (at most ${SLATE_NEAR}), the post at x ${POST.at[0]} (west of ${WEST}), slate and post at least ${useClear.toFixed(1)} m from every other use place (needs ${USE_CLEAR}); the slate's page names the post on the west beach on both difficulties; ${HIDDEN_WEAPONS.length} weapons`;
   });
 
   // ---- S74: the tide is fair, and its table can be worked out
@@ -1276,7 +1280,7 @@ criterion('S37', (problems) => {
       }
       if (has(opened.save).filter((id) => holdable(thing(id)!)).length || !has(opened.save).includes('keeperNote') || !has(opened.save).includes('tideTable')) problems.push(`${difficulty}: the note and the table are not in the bag, or something can be held`);
       // pages: none before the thing is had, each after
-      if (keeperPage(fresh, 'tideTable') || keeperPage(ready, 'keeperNote') || keeperPage(fresh, WALK_FINDS[0].id) || keeperPage(opened.save, 'keeperNote') !== KEEPER_NOTE || !keeperPage(opened.save, 'tideTable') || WALK_FINDS.some((find) => !keeperPage(opened.save, find.id))) problems.push(`${difficulty}: a keeper page is readable too early, or not readable when held`);
+      if (keeperPage(fresh, 'tideTable') || keeperPage(ready, 'keeperNote') || keeperPage(fresh, WALK_FINDS[0].id) || keeperPage(opened.save, 'keeperNote')?.text !== notePage(opened.save.seed, difficulty).text || !notePage(opened.save.seed, difficulty).text.startsWith(KEEPER_NOTE.text) || !keeperPage(opened.save, 'tideTable') || WALK_FINDS.some((find) => !keeperPage(opened.save, find.id))) problems.push(`${difficulty}: a keeper page is readable too early, or not readable when held`);
       // the bell is as it was: nothing in this thread counts as a crew find or rings it
       if (crewFound(opened.save) || opened.save.made.includes('confession') || ringBell(opened.save).line !== ringBell(fresh).line) problems.push(`${difficulty}: the keeper's thread changed the bell`);
       // the log, played to its end: with this thread untouched, finished first, and with both threads finished first
@@ -1299,7 +1303,7 @@ criterion('S37', (problems) => {
     const ids = (save: SaveData) => questionsView(save).map((question) => question.id).join();
     const keeperOf = (save: SaveData) => questionsView(save).find((question) => question.id === 'keeper');
     const coatOf = (save: SaveData) => questionsView(save).find((question) => question.id === 'coat');
-    if (QUESTIONS.map((question) => question.id).join() !== 'gifts,ship,keeper,coat') problems.push(`the questions are ${QUESTIONS.map((question) => question.id)}`);
+    if (QUESTIONS.map((question) => question.id).join() !== 'gifts,ship,keeper,follower,coat') problems.push(`the questions are ${QUESTIONS.map((question) => question.id)}`);
     if (keeperOf(fresh)) problems.push('a fresh save shows the keeper\'s question');
     for (const save of playThrough('easy', problems)) if (keeperOf(save) || coatOf(save)) problems.push(`step ${save.step}: the log alone shows the keeper's question or the coat's`);
     // the slate alone
@@ -1359,6 +1363,328 @@ criterion('S37', (problems) => {
     for (const text of shown) if (NUMBER_WORDS.test(text)) problems.push(`a number in the questions page's text: ${text}`);
     for (const text of factsAndRows) if (TABLE_WORDS.test(text)) problems.push(`a word of the tide table in a keeper fact or row: ${text}`);
     return `${QUESTIONS.length} questions (${QUESTIONS.map((question) => question.id).join(', ')}); the keeper's is absent on a fresh save and through the log, opens with the slate alone (1 fact, the west beach), with any 1 of ${WALK_FINDS.length} finds alone and with the note alone (answered); 1 fact per find in any order (up to ${WALK_FINDS.length + 1} with the slate), rows with hints; only the note answers it, and then the slate and the note can be read again; the coat's question shows ${coatCases.map(([label, , facts]) => `${facts.length} facts after ${label}`).join(', ')}, never answered; the ship's question is the same with and without the keeper's things; no figure or number word in ${shown.length} texts, no part of the day, mark, low or high in ${factsAndRows.length} facts and rows`;
+  });
+}
+
+// ---- the follower's thread, first part (S83-S87): the tune, the whistle's rules, the data, the seal as a rule, her model file
+{
+  const FRIGHTENING = ['dead', 'died', 'die', 'death', 'drown', 'drowned', 'blood', 'kill', 'killed', 'ghost', 'corpse', 'grave', 'murder', 'scream', 'monster', 'bones', 'skeleton'];
+  const withWhistle = (save: SaveData): SaveData => collectItem(save, WHISTLE).save;
+  const withLetters = (save: SaveData, ids = ['confession', 'keeperNote']): SaveData => ({ ...save, made: [...save.made, ...ids] });
+  const ORDERS: number[][] = [];
+  for (const a of HOLES) for (const b of HOLES) for (const c of HOLES) for (const d of HOLES) if (new Set([a, b, c, d]).size === 4) ORDERS.push([a, b, c, d]);
+
+  // ---- S83: the tune is fair
+  criterion('S83', (problems) => {
+    const SEEDS = 600, MIN_TUNES = 12;
+    const tunes = new Set<string>();
+    const stepsIn = (text: string) => [...text.matchAll(/(\d) holes? (higher|lower)/g)].map((match) => Number(match[1]) * (match[2] === 'higher' ? 1 : -1));
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      const notes = tune(seed);
+      tunes.add(notes.join());
+      if ([...notes].sort().join() !== HOLES.join()) problems.push(`seed ${seed}: the tune ${notes} is not the four holes each once`);
+      const easy = [tuneLine(seed, 0, 'easy'), tuneLine(seed, 1, 'easy')].map((line) => [...line.matchAll(/hole (\d)/g)].map((match) => Number(match[1])));
+      if (easy[0].join() !== notes.slice(0, 2).join() || easy[1].join() !== notes.slice(2).join()) problems.push(`seed ${seed}: Easy's lines name ${easy.join(' and ')}, the tune is ${notes}`);
+      const hard = [tuneLine(seed, 0, 'hard'), tuneLine(seed, 1, 'hard')];
+      const steps = hard.map(stepsIn);
+      if (steps[0].length !== 1 || steps[1].length !== 2) problems.push(`seed ${seed}: Hard's lines give ${steps[0].length} and ${steps[1].length} steps, not 1 and 2`);
+      if (hard.some((line) => /hole \d/.test(line))) problems.push(`seed ${seed}: a Hard line names a hole`);
+      const all = steps.flat();
+      const fits = ORDERS.filter((order) => all.every((step, index) => order[index + 1] - order[index] === step));
+      if (fits.length !== 1 || fits[0].join() !== notes.join()) problems.push(`seed ${seed}: ${fits.length} orders fit Hard's steps ${all}`);
+      for (const difficulty of ['easy', 'hard'] as Difficulty[]) for (const half of [0, 1]) if (!tuneSentence(seed, half, difficulty).endsWith(tuneLine(seed, half, difficulty))) problems.push(`seed ${seed}: a letter's sentence does not end with its line`);
+    }
+    if (tunes.size < MIN_TUNES) problems.push(`${tunes.size} different tunes over ${SEEDS} seeds, needs ${MIN_TUNES}`);
+    // a line is known only with its letter
+    for (const difficulty of ['easy', 'hard'] as Difficulty[]) {
+      const bare = withWhistle(start(difficulty));
+      const cases: [string[], boolean[]][] = [[[], [false, false]], [['confession'], [true, false]], [['keeperNote'], [false, true]], [['confession', 'keeperNote'], [true, true]]];
+      for (const [ids, expected] of cases) {
+        const save = withLetters(bare, ids);
+        const lines = whistleLines(save);
+        if (tuneHalvesKnown(save).join() !== expected.join() || lines.length !== expected.filter(Boolean).length) problems.push(`${difficulty}: with ${ids.join('+') || 'no letter'} the halves known are ${tuneHalvesKnown(save)} and ${lines.length} lines show`);
+        expected.forEach((known, half) => {
+          const line = tuneLine(save.seed, half, difficulty).replace(/\.$/, '');
+          if (lines.some((shown) => shown.includes(line)) !== known) problems.push(`${difficulty}: with ${ids.join('+') || 'no letter'} half ${half} is ${known ? 'not shown' : 'shown'}`);
+        });
+      }
+      if (!confessionPage(1, difficulty).text.includes(tuneLine(1, 0, difficulty)) || !notePage(1, difficulty).text.includes(tuneLine(1, 1, difficulty))) problems.push(`${difficulty}: a letter does not hold its half`);
+      if (confessionPage(1, difficulty).text.includes(tuneLine(1, 1, difficulty)) || notePage(1, difficulty).text.includes(tuneLine(1, 0, difficulty))) problems.push(`${difficulty}: a letter holds the other's half`);
+    }
+    return `${SEEDS} seeds: the tune is holes 1 to 4 each once, ${tunes.size} different tunes (needs ${MIN_TUNES}); Easy's lines name its first two and last two notes; Hard's give 1 step (captain) and 2 (keeper), no hole named, and exactly 1 of ${ORDERS.length} orders fits; each half shows only with its letter, in the letter and on the rock's page; e.g. seed 1 ${tune(1).join('-')}: "${tuneLine(1, 0, 'hard')}" "${tuneLine(1, 1, 'hard')}"`;
+  });
+
+  // ---- S84: the whistle's rules
+  criterion('S84', (problems) => {
+    let refusals = 0;
+    for (const difficulty of ['easy', 'hard'] as Difficulty[]) {
+      const fresh = start(difficulty);
+      const right = tune(fresh.seed), wrong = [...right].reverse();
+      const same = (label: string, save: SaveData, notes: number[] | undefined, wants: { choose?: boolean; says?: string }) => {
+        const before = JSON.stringify(save);
+        const outcome = blowWhistle(save, notes);
+        refusals++;
+        if (outcome.save !== save || JSON.stringify(save) !== before || outcome.ok || outcome.gave.length || !outcome.line) problems.push(`${difficulty}, ${label}: not the same save and a line`);
+        if (!!wants.choose !== outcome.choose) problems.push(`${difficulty}, ${label}: choose is ${outcome.choose}`);
+        if (wants.says && !outcome.line.includes(wants.says)) problems.push(`${difficulty}, ${label}: the line "${outcome.line}" lacks "${wants.says}"`);
+      };
+      same('no whistle', fresh, undefined, { says: WHISTLE_LINES.none });
+      same('no whistle, the right tune, both letters', withLetters(fresh), right, { says: WHISTLE_LINES.none });
+      const bare = withWhistle(fresh);
+      same('whistle, no notes', bare, undefined, { choose: true });
+      for (const notes of [right, wrong]) {
+        same('no letter', bare, notes, { says: "the captain's confession and the keeper's last note hold" });
+        same('the confession only', withLetters(bare, ['confession']), notes, { says: "the keeper's last note holds" });
+        same('the note only', withLetters(bare, ['keeperNote']), notes, { says: "the captain's confession holds" });
+      }
+      if (needTuneLine([true, false]).includes('confession') || needTuneLine([false, true]).includes('note')) problems.push('a line names a letter already held');
+      const ready = withLetters(bare);
+      for (const order of ORDERS) if (order.join() !== right.join()) same(`wrong tune ${order.join('')}`, ready, order, { says: WHISTLE_LINES.wrong });
+      for (const notes of [[], right.slice(0, 3), [...right, 1]]) same(`${notes.length} notes`, ready, notes, { says: WHISTLE_LINES.wrong });
+      const first = blowWhistle(ready, right);
+      if (!first.ok || first.gave.join() !== ROCK.gives.join() || first.save === ready || first.save.made.filter((id) => id === 'sealAnswer').length !== 1 || first.save.made.length !== ready.made.length + 1) problems.push(`${difficulty}: the right tune does not add sealAnswer once`);
+      if (JSON.stringify({ ...first.save, made: ready.made }) !== JSON.stringify(ready)) problems.push(`${difficulty}: the right tune changes more than made`);
+      const again = blowWhistle(first.save, right);
+      if (again.save !== first.save || !again.ok || again.gave.length || again.line !== WHISTLE_LINES.comes) problems.push(`${difficulty}: the right tune again does not give the same save and say she comes`);
+      same('answered, a wrong tune', first.save, wrong, { says: WHISTLE_LINES.wrong });
+      // edge case 8: her answer without the whistle (a save edited by hand)
+      const handMade: SaveData = { ...fresh, made: ['sealAnswer'] };
+      same('answer held without the whistle', handMade, right, { says: WHISTLE_LINES.none });
+      if (!followerPage(handMade, 'sealAnswer') || followerPage(handMade, WHISTLE)) problems.push(`${difficulty}: a hand-made save's pages are wrong`);
+    }
+    return `both difficulties: ${refusals} refusals (no whistle; no notes asks for four; a letter missing names the letter still needed, for the right tune and a wrong one; all ${ORDERS.length - 1} wrong orders and 3 wrong lengths with both letters) each return the same save object unchanged with a line; the right tune adds sealAnswer once and nothing else; again it returns the same save and "${WHISTLE_LINES.comes}"`;
+  });
+
+  // ---- S85: the data
+  criterion('S85', (problems) => {
+    const EARLIER = 24;
+    const item = ITEMS[ITEMS.length - 1];
+    if (ITEMS.length !== 25 || item.id !== WHISTLE || kindOf(item) !== 'story' || holdable(item) || item.spots.length !== 3) problems.push('the whistle is not the last of 25 hidden things, a story thing with three spots');
+    if (RECIPES.some((recipe) => recipe.inputs.includes(WHISTLE) || recipe.output === WHISTLE || recipe.inputs.includes('sealAnswer'))) problems.push('a follower thing is in a recipe');
+    const answerThing = MADE[MADE.length - 1];
+    if (answerThing.id !== 'sealAnswer' || kindOf(answerThing) !== 'story' || !isFollowerThing('sealAnswer') || !isFollowerThing(WHISTLE) || !isThreadThing(WHISTLE) || !isThreadThing('sealAnswer') || isFollowerThing('confession')) problems.push('sealAnswer is not the last made thing, or the follower things are not thread things');
+    const baselinePath = join(ROOT, 'scripts/baselines/spots-24.json');
+    if (!existsSync(baselinePath)) {
+      problems.push(`baseline file missing: ${baselinePath}`);
+      return '';
+    }
+    const baseline = JSON.parse(readFileSync(baselinePath, 'utf8')) as { ids: string[]; spots: Record<string, Record<string, V2>> };
+    if (baseline.ids.length !== EARLIER || ITEMS.slice(0, EARLIER).map((entry) => entry.id).join() !== baseline.ids.join()) problems.push('the first 24 hidden things are not the baseline\'s, in order');
+    const seeds = Object.keys(baseline.spots);
+    if (seeds.length !== 200) problems.push(`the baseline holds ${seeds.length} seeds, not 200`);
+    const used = new Set<string>();
+    for (const seed of seeds) {
+      const picked = pickSpots(Number(seed));
+      if (Object.keys(baseline.spots[seed]).length !== baseline.ids.length) problems.push(`seed ${seed}: the baseline holds ${Object.keys(baseline.spots[seed]).length} things, not ${baseline.ids.length}`);
+      for (const [id, at] of Object.entries(baseline.spots[seed])) if (picked.get(id)?.at.join() !== at.join()) problems.push(`seed ${seed}: ${id} moved from ${at} to ${picked.get(id)?.at}`);
+      const spot = picked.get(WHISTLE);
+      if (!spot || !item.spots.some((entry) => entry.at.join() === spot.at.join())) problems.push(`seed ${seed}: the whistle is at none of its spots`);
+      else used.add(spot.at.join());
+    }
+    if (used.size !== item.spots.length) problems.push(`the seeds use ${used.size} of the whistle's ${item.spots.length} spots`);
+    // the questions
+    const ids = (save: SaveData) => questionsView(save).map((question) => question.id).join();
+    const followerOf = (save: SaveData) => questionsView(save).find((question) => question.id === 'follower');
+    if (QUESTIONS.length !== 5 || QUESTIONS.map((question) => question.id).join() !== 'gifts,ship,keeper,follower,coat') problems.push(`the questions are ${QUESTIONS.map((question) => question.id)}`);
+    const fresh = start('easy');
+    if (followerOf(fresh) || followerOf(withLetters(fresh))) problems.push('the follower\'s question shows without the whistle');
+    for (const save of playThrough('easy', problems)) if (followerOf(save)) problems.push(`step ${save.step}: the log alone shows the follower's question`);
+    const bare = withWhistle(fresh);
+    const factCases: [string, SaveData, string[]][] = [
+      ['the whistle only', bare, [FOLLOWER_QUESTION.whistleFact]],
+      ['then the confession', withLetters(bare, ['confession']), [FOLLOWER_QUESTION.whistleFact, FOLLOWER_QUESTION.halfFacts[0]]],
+      ['then the note', withLetters(bare, ['keeperNote']), [FOLLOWER_QUESTION.whistleFact, FOLLOWER_QUESTION.halfFacts[1]]],
+      ['the letters first, then the whistle', withWhistle(withLetters(fresh)), [FOLLOWER_QUESTION.whistleFact, ...FOLLOWER_QUESTION.halfFacts]],
+    ];
+    for (const [label, save, facts] of factCases) {
+      const question = followerOf(save);
+      if (!question || question.answered || question.answer !== null || question.untold || question.known.join('|') !== facts.join('|')) problems.push(`${label}: the follower's question holds ${question?.known.length} facts or is answered`);
+      if (question?.reads.map((read) => read.id).join() !== WHISTLE) problems.push(`${label}: the question's Read buttons are ${question?.reads.map((read) => read.id)}`);
+    }
+    const done = blowWhistle(withLetters(bare), tune(bare.seed)).save;
+    const answeredQuestion = followerOf(done);
+    if (!answeredQuestion?.answered || answeredQuestion.answer !== FOLLOWER_QUESTION.answer || answeredQuestion.reads.map((read) => read.id).join() !== `${WHISTLE},sealAnswer`) problems.push('sealAnswer does not answer the follower\'s question with both Read buttons');
+    const coat = questionsView(done).find((question) => question.id === 'coat');
+    if (!coat || coat.answered || !coat.untold || !coat.known.includes(FOLLOWER_QUESTION.coatFact) || questionsView(withLetters(bare)).find((question) => question.id === 'coat')?.known.includes(FOLLOWER_QUESTION.coatFact)) problems.push('the coat\'s question does not gain its fact with her answer only');
+    if (ids(done).split(',').slice(-2).join() !== 'follower,coat') problems.push(`with her answer the page ends ${ids(done)}`);
+    // edge case 8: her answer without the whistle
+    const handMade: SaveData = { ...fresh, made: ['sealAnswer'] };
+    if (!followerOf(handMade)?.answered || followerOf(handMade)?.reads.map((read) => read.id).join() !== 'sealAnswer') problems.push('a save with her answer and no whistle does not show the question answered');
+    // pages are readable only when had
+    if (threadPage(fresh, WHISTLE) || threadPage(bare, 'sealAnswer') || threadPage(bare, WHISTLE) !== WHISTLE_PAGE || threadPage(done, 'sealAnswer') !== SEAL_ANSWER) problems.push('a follower page is readable too early, or not readable once had');
+    // nothing frightening, and the ten keys
+    const texts = [
+      item.name, item.blurb, ...item.spots.map((spot) => spot.clue), answerThing.name, answerThing.blurb, WHISTLE_PAGE.heading, WHISTLE_PAGE.title, WHISTLE_PAGE.text, SEAL_ANSWER.heading, SEAL_ANSWER.title, SEAL_ANSWER.text,
+      ...Object.values(WHISTLE_LINES), needTuneLine([false, false]), needTuneLine([true, false]), needTuneLine([false, true]), FOLLOWER_QUESTION.title, FOLLOWER_QUESTION.whistleFact, ...FOLLOWER_QUESTION.halfFacts, FOLLOWER_QUESTION.answer, FOLLOWER_QUESTION.coatFact,
+      ...(['easy', 'hard'] as Difficulty[]).flatMap((difficulty) => [tuneSentence(1, 0, difficulty), tuneSentence(1, 1, difficulty), ...whistleLines(withLetters({ ...bare, difficulty }))]),
+    ];
+    const frightening = texts.filter((text) => FRIGHTENING.some((word) => new RegExp(`\\b${word}\\b`, 'i').test(text)));
+    if (frightening.length) problems.push(`frightening words in: ${frightening.join(' | ')}`);
+    if (texts.some((text) => !text)) problems.push('a follower text is empty');
+    const keys = Object.keys(done).sort().join();
+    if (keys !== Object.keys(freshSave()).sort().join() || Object.keys(done).length !== 10) problems.push(`the save's keys are ${keys}`);
+    return `${ITEMS.length} hidden things, the whistle last (kind story, not holdable, in no recipe, ${item.spots.length} spots, all ${used.size} used over ${seeds.length} seeds); ${seeds.length} seeds x ${baseline.ids.length} earlier spots equal spots-24.json; ${QUESTIONS.length} questions (${QUESTIONS.map((question) => question.id).join(', ')}); the follower's is absent on a fresh save, through the log and with the letters alone, appears with the whistle, gains a fact per letter in either order, and is answered by sealAnswer (also without the whistle); the coat's gains one fact; ${texts.length} texts hold none of ${FRIGHTENING.length} frightening words; ${Object.keys(done).length} save keys`;
+  });
+
+  // ---- S86: the seal as a rule, on a test sea
+  criterion('S86', (problems) => {
+    const SEEDS = 50, MINUTES = 20, DT = 1 / 30;
+    // a round island whose west shore is the game's west beach, with a headland in the north, a shallow lagoon 90 m wide on the east shore and a pool inland. The pool reads as no sea, as the game's depth does for water that is not the sea
+    const CENTRE: V2 = [SEAL.landing[0] + 400, SEAL.landing[1]], SLOPE = 0.11, SHELF = 5;
+    const LAND: { at: V2; radius: number }[] = [{ at: CENTRE, radius: 400 }, { at: [CENTRE[0], CENTRE[1] - 460], radius: 80 }];
+    const LAGOON = { at: [CENTRE[0] + 445, CENTRE[1]] as V2, radius: 45, depth: 1.2 }, POOL = { at: [CENTRE[0] + 100, CENTRE[1] + 100] as V2, radius: 15 };
+    let lagoonReads = 0;
+    const depth = (x: number, z: number) => {
+      let value = 30;
+      for (const land of LAND) value = Math.min(value, (Math.hypot(x - land.at[0], z - land.at[1]) - land.radius - SHELF) * SLOPE);
+      if (Math.hypot(x - LAGOON.at[0], z - LAGOON.at[1]) < LAGOON.radius && value > LAGOON.depth) {
+        lagoonReads++;
+        return LAGOON.depth;
+      }
+      return value;
+    };
+    const inPool = (x: number, z: number) => Math.hypot(x - POOL.at[0], z - POOL.at[1]) < POOL.radius;
+    const SHORES: V2[] = [[CENTRE[0] + 402, CENTRE[1]], [CENTRE[0], CENTRE[1] - 542], [CENTRE[0] + 30, CENTRE[1] + 402], [ROCK.at[0], ROCK.at[1]]];
+    const INLAND: V2 = [POOL.at[0] + 20, POOL.at[1]];
+    if (depth(SEAL.home[0], SEAL.home[1]) < SEAL.floatDepth || depth(SEAL.landing[0], SEAL.landing[1]) > 0 || depth(SHORES[0][0], SHORES[0][1]) > 0.5) problems.push('the test sea is not as described');
+    const gap = (state: SealState, at: V2) => Math.hypot(state.x - at[0], state.z - at[1]);
+    let worstDepth = Infinity, longestNear = 0, slowestLanding = 0, shortestStay = Infinity, longestStay = 0, landings = 0, stillChecks = 0, farthestStill = 0, jumps = 0, fastest = 0;
+    const modes = new Set<string>();
+    const run = (seed: number, record: boolean) => {
+      let state = sealStart(seed);
+      let player: V2 = [ROCK.at[0] + 6, ROCK.at[1]];
+      let answered = false, nearFor = 0, stillSince = 0, calledAt = -1, ashoreAt = -1, leftAt = -1, shore = -1, calls = 0;
+      let a = seed * 7919;
+      const rand = () => (a = (a * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+      const total = Math.round((MINUTES * 60) / DT);
+      for (let frame = 0; frame < total; frame++) {
+        const t = frame * DT;
+        let called = false;
+        if (t < 240) {
+          // before the answer: stand, then walk and swim straight at her for a minute, then stand again
+          if (t > 40 && t < 100 && sealDrawn(state)) {
+            const distance = gap(state, player);
+            if (distance > 0.5) player = [player[0] + ((state.x - player[0]) / distance) * 4 * DT, player[1] + ((state.z - player[1]) / distance) * 4 * DT];
+          } else if (t >= 100 && shore === -1) {
+            player = [ROCK.at[0] + 2, ROCK.at[1]];
+            shore = -2;
+          }
+        } else if (calls === 0 || (t >= 700 && calls === 1)) {
+          // the answer: the right tune at the rock; and once more later from the rock, wherever she then is
+          player = [ROCK.at[0] + 2, ROCK.at[1]];
+          answered = true;
+          called = true;
+          calls++;
+          calledAt = t;
+          ashoreAt = -1;
+          leftAt = -1;
+          stillSince = t;
+          shore = -3;
+        } else if (t >= 1000 && t < 1100) {
+          // a walk along the shore from the west beach, at 3 m/s: she keeps up by swimming
+          const angle = Math.PI + ((t - 1000) * 3) / 402;
+          player = [CENTRE[0] + Math.cos(angle) * 402, CENTRE[1] + Math.sin(angle) * 402];
+          shore = -4;
+          if (t > 1030 && (!sealDrawn(state) || gap(state, player) > 150) && state.mode !== 'hidden') problems.push(`seed ${seed}, ${t.toFixed(1)} s: she fell ${gap(state, player).toFixed(0)} m behind a walking player`);
+        } else if ((t >= 360 && t < 700) || t >= 820) {
+          // jumps across the map: a place every 50 s, a shore or now and then inland
+          const slot = Math.floor(t / 50);
+          if (slot !== shore) {
+            shore = slot;
+            jumps++;
+            player = slot % 5 === 4 ? INLAND : SHORES[Math.floor(rand() * SHORES.length)];
+            stillSince = t;
+          }
+        }
+        const before = state;
+        state = sealStep(state, { player, answered, called, depth }, DT);
+        if (!record) continue;
+        modes.add(state.mode);
+        const moved = Math.hypot(state.x - before.x, state.z - before.z);
+        if (before.mode !== 'hidden') {
+          fastest = Math.max(fastest, moved / DT);
+          if (moved > SEAL.swim * DT + 1e-6) problems.push(`seed ${seed}, ${t.toFixed(1)} s: she moved ${moved.toFixed(2)} m in a frame while ${before.mode}`);
+          if (state.mode === 'hidden' && before.mode !== 'dive') problems.push(`seed ${seed}, ${t.toFixed(1)} s: she went from ${before.mode} without a dive`);
+        }
+        if (sealDrawn(state)) {
+          const here = depth(state.x, state.z);
+          if (!LANDING_MODES.includes(state.mode)) {
+            worstDepth = Math.min(worstDepth, here);
+            if (here < SEAL.floatDepth) problems.push(`seed ${seed}, ${t.toFixed(1)} s: ${state.mode} in ${here.toFixed(2)} m of sea`);
+          }
+          if (inPool(state.x, state.z)) problems.push(`seed ${seed}, ${t.toFixed(1)} s: she is in the pool`);
+        }
+        if (!answered) {
+          nearFor = sealDrawn(state) && gap(state, player) < SEAL.shy ? nearFor + DT : 0;
+          longestNear = Math.max(longestNear, nearFor);
+          if (LANDING_MODES.includes(state.mode)) problems.push(`seed ${seed}: she lands before the answer`);
+        }
+        if (calledAt >= 0 && t - calledAt < 115) {
+          if (state.mode === 'ashore' && ashoreAt < 0) {
+            ashoreAt = t;
+            landings++;
+            slowestLanding = Math.max(slowestLanding, t - calledAt);
+            if (gap(state, ROCK.at) > 8) problems.push(`seed ${seed}: she rests ${gap(state, ROCK.at).toFixed(1)} m from the rock`);
+          }
+          if (ashoreAt >= 0 && leftAt < 0 && state.mode !== 'ashore') {
+            leftAt = t;
+            shortestStay = Math.min(shortestStay, t - ashoreAt);
+            longestStay = Math.max(longestStay, t - ashoreAt);
+          }
+          if (ashoreAt < 0 && Math.abs(t - calledAt - SEAL.landWithin) < DT / 2) problems.push(`seed ${seed}, ${t.toFixed(1)} s: not ashore ${SEAL.landWithin} s after the call`);
+        }
+        // after the answer, a player who has stood still for 30 s on a shore has her near; inland she is not drawn
+        if (shore >= 0 && player !== INLAND && Math.abs(t - stillSince - 30) < DT / 2) {
+          stillChecks++;
+          if (!sealDrawn(state) || gap(state, player) > 150) problems.push(`seed ${seed}, ${t.toFixed(1)} s: 30 s after the player stopped she is ${sealDrawn(state) ? `${gap(state, player).toFixed(0)} m away` : 'parked'}`);
+          else farthestStill = Math.max(farthestStill, gap(state, player));
+        }
+        if (shore >= 0 && player === INLAND && t - stillSince > 5 && sealDrawn(state)) problems.push(`seed ${seed}, ${t.toFixed(1)} s: drawn with the player inland`);
+      }
+      return JSON.stringify(state);
+    };
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      const first = run(seed, true);
+      if (seed <= 5 && run(seed, false) !== first) problems.push(`seed ${seed}: the same inputs gave another state`);
+    }
+    if (landings !== SEEDS * 2) problems.push(`${landings} landings, not ${SEEDS * 2}`);
+    if (shortestStay < 20 || longestStay > 60) problems.push(`she stays ashore ${shortestStay.toFixed(1)} to ${longestStay.toFixed(1)} s`);
+    if (longestNear > 2) problems.push(`before the answer she was within ${SEAL.shy} m of the player for ${longestNear.toFixed(2)} s`);
+    if (!lagoonReads) problems.push('the lagoon was never looked at');
+    for (const mode of Object.keys(SEAL_CLIPS)) if (!modes.has(mode)) problems.push(`she was never ${mode}`);
+    return `${SEEDS} seeds x ${MINUTES} simulated minutes at ${Math.round(1 / DT)} steps a second on a test sea (a headland, a lagoon ${LAGOON.radius * 2} m wide and ${LAGOON.depth} m deep read ${lagoonReads} times, a pool inland that reads as no sea): outside the landing states the shallowest sea under her is ${worstDepth.toFixed(2)} m (needs ${SEAL.floatDepth}), never in the pool; before the answer the longest spell within ${SEAL.shy} m of a player swimming at her is ${longestNear.toFixed(2)} s (limit 2); ${landings} calls: ashore within ${slowestLanding.toFixed(1)} s at most (limit ${SEAL.landWithin}), within 8 m of the rock, staying ${shortestStay.toFixed(1)} to ${longestStay.toFixed(1)} s with the player beside her (needs 20 to 60); ${stillChecks} checks 30 s after a jump to a shore: drawn, ${farthestStill.toFixed(0)} m away at most (limit 150); never drawn 5 s after a jump inland; ${jumps} jumps: her fastest move outside a dive is ${fastest.toFixed(2)} m/s (her speed ${SEAL.swim}); all ${modes.size} modes seen; 5 seeds run twice give the same state`;
+  });
+
+  // ---- S87: the model file
+  criterion('S87', (problems) => {
+    const path = join(ROOT, 'public/assets/life/seal.glb');
+    const MAX_BYTES = 2.5 * 1024 * 1024, MAX_TRIANGLES = 10000, JOINTS = 25;
+    const CLIPS = ['Idle_on_land_1', 'Idle_on_land_2', 'Idle_on_land_3', 'Swim_F_Down_IP', 'Swim_F_IP', 'Swim_F_UP_IP', 'Swim_Hor_To_Ver', 'Swim_idle_horisontal', 'Swim_Idle_Vertical', 'Swim_Slow_F_IP', 'Swim_Ver_To_Hor', 'Walk_F_IP'];
+    if (!existsSync(path)) {
+      problems.push(`missing: ${path}`);
+      return '';
+    }
+    const bytes = readFileSync(path);
+    if (bytes.readUInt32LE(0) !== 0x46546c67 || bytes.readUInt32LE(16) !== 0x4e4f534a) problems.push('not a GLB with a JSON chunk first');
+    const gltf = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString('utf8')) as {
+      meshes: { primitives: { indices: number }[] }[]; accessors: { count: number }[]; skins?: { joints: number[] }[]; animations?: { name: string }[];
+      images?: { mimeType?: string; uri?: string }[]; nodes: { mesh?: number; skin?: number }[];
+    };
+    const triangles = gltf.meshes.flatMap((mesh) => mesh.primitives).reduce((sum, primitive) => sum + gltf.accessors[primitive.indices].count / 3, 0);
+    const skinned = gltf.nodes.filter((node) => node.mesh !== undefined && node.skin !== undefined).length;
+    const clips = (gltf.animations ?? []).map((clip) => clip.name.replace(/^Seal\|/, '')).sort();
+    const images = gltf.images ?? [];
+    if (bytes.length > MAX_BYTES) problems.push(`${bytes.length} bytes, over ${MAX_BYTES}`);
+    if (gltf.meshes.length !== 1 || skinned !== 1 || gltf.nodes.filter((node) => node.mesh !== undefined).length !== 1) problems.push(`${gltf.meshes.length} meshes, ${skinned} skinned`);
+    if (triangles > MAX_TRIANGLES) problems.push(`${triangles} triangles`);
+    if (gltf.skins?.length !== 1 || gltf.skins[0].joints.length !== JOINTS) problems.push(`${gltf.skins?.length} skins, ${gltf.skins?.[0]?.joints.length} joints`);
+    if (clips.join() !== [...CLIPS].sort().join()) problems.push(`the clips are ${clips}`);
+    if (!images.length || images.some((image) => image.mimeType !== 'image/ktx2' || image.uri)) problems.push(`images: ${images.map((image) => image.mimeType ?? image.uri)}`);
+    // every clip a mode plays is in the file, and the file holds no other
+    const played = new Set([...Object.values(SEAL_CLIPS).filter((clip): clip is string => !!clip), ...LAND_IDLES]);
+    for (const clip of played) if (!clips.includes(clip)) problems.push(`a mode plays ${clip}, which the file lacks`);
+    for (const clip of clips) if (!played.has(clip)) problems.push(`the file holds ${clip}, which no mode plays`);
+    return `seal.glb: ${bytes.length} bytes (${(bytes.length / 1048576).toFixed(2)} MiB, limit 2.5), 1 skinned mesh of ${triangles} triangles (limit ${MAX_TRIANGLES}), ${gltf.skins?.[0]?.joints.length} joints, ${clips.length} clips (the twelve named, each played by a mode), ${images.length} images all KTX2`;
   });
 }
 

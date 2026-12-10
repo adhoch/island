@@ -12,6 +12,7 @@
  * nothing to the save: a walk find is a hidden thing (`found`); the slate's table and the note are given ones
  * (`made`). Nothing here can be failed: a read or a wait that gives nothing returns the save it was given.
  */
+import { tuneSentence } from './follower';
 import { rng, type Difficulty, type SaveData } from './Save';
 import { REST_UNTIL, type V2 } from './story';
 import type { ThreadPage } from './thread';
@@ -160,6 +161,11 @@ export const KEEPER_NOTE: ThreadPage = {
   text: 'I found out what the old captain took: a seal coat, from a rock in the sea. I have kept this light burning for a ship that is never coming. I looked all over the island for the coat and could not find where he hid it. So at low water I am walking out to the rocks where the seals lie, to say sorry for him and to promise the coat will come home. If you are reading this, I did not get back to finish what I began. Please find the coat and finish it for me.',
 };
 
+/** the note as it is read: the keeper's own words, then how the seals' tune ends (follower.ts) */
+export function notePage(seed: number, difficulty: Difficulty): ThreadPage {
+  return { ...KEEPER_NOTE, text: `${KEEPER_NOTE.text} ${tuneSentence(seed, 1, difficulty)}` };
+}
+
 type Held = Pick<SaveData, 'seed' | 'found' | 'made' | 'difficulty'>;
 
 export const slateRead = (save: Pick<SaveData, 'made'>) => SLATE.gives.every((id) => save.made.includes(id));
@@ -168,7 +174,7 @@ export const noteRead = (save: Pick<SaveData, 'made'>) => POST.gives.every((id) 
 /** the page for a keeper thing the player has, to be read again from the questions page */
 export function keeperPage(save: Held, id: string): ThreadPage | null {
   if (SLATE.gives.includes(id)) return save.made.includes(id) ? slatePage(save.seed, save.difficulty) : null;
-  if (POST.gives.includes(id)) return save.made.includes(id) ? KEEPER_NOTE : null;
+  if (POST.gives.includes(id)) return save.made.includes(id) ? notePage(save.seed, save.difficulty) : null;
   return save.found.includes(id) ? walkFindPage(save.seed, id, save.difficulty) : null;
 }
 

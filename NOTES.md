@@ -810,3 +810,47 @@ mode at flyover poses or set cameras, hidden objects, `--dsf`, `--bias`); interl
 * **The clips that play once** (`SEAL_ONCE`: surfacing, rising, settling, diving) have their lengths written in
   `follower.ts`; they are the clips' own lengths in the file (0.83 s and 1.67 s). A new model needs them read again.
 * From the beach she is about 45 m off and small. The spyglass shows her well.
+
+## Follower thread, second part (the sea cave, the seal coat, the choice)
+
+* **Where it sits in the story.** The second of the follower's three cards: the sea cave under the west cliffs,
+  the seal coat the captain hid in it, and the story's one choice. The haunting's three settings are the last card.
+* **Same shape again.** `src/game/cave.ts` holds all of it as pure data and rules, and imports only from
+  `keeper.ts` (the tide) and types. `thread.ts` imports `cave.ts`; `follower.ts` does not (it reads the save's
+  `'coatGiven'` by its literal name), so there is no import circle. Three `MADE` things, appended last: `sealCoat`
+  (the coat, with a page), `coatKept` and `coatGiven` (markers without pages). No new save key, no new hidden thing,
+  so the spots baseline is unchanged.
+* **The cave opens at low water only** (`lowWater` of `keeper.ts`, the hour's mark is 1). It is entered from the
+  raft: within `CAVE.reach` (9 m) of the mouth the rider's action is "Go into the sea cave" in place of "Step off
+  the raft". At any other water the cave says why. Someone who holds the keeper's last note is asked whether to
+  wait; the wait moves the clock to the low-water part of the day, as the tide post's does, and the action is then
+  pressed again to go in. The coat is found once; its page answers the `coat` question.
+* **The choice** is asked each time the seal lands beside someone who holds the coat: "Give it back" or "Keep it
+  for now". Keeping wears the coat, which multiplies the swim speed by `COAT_SWIM` (1.6) through
+  `Player.swimFactor`; she can be called and asked again. Giving opens the last page and cannot be undone except
+  by a new hunt. There is no losing answer and no timer.
+* **After the gift** `sealStep` is told `gone`: she goes down the sand and dives, no tune brings her (the rock says
+  the gone-home line), she keeps to her home water (`SEAL.homeWater`, 45 m) and shows by day only.
+* **The two-button page** is the lock page with `kind: 'choice'`: one slot, words on the buttons from `labels`,
+  no slot row and no "Start again". The wait at the mouth and the coat's choice both use it.
+
+### Gotchas
+* **The cave's place was chosen in the running game, not from the height field alone.** S100 proves a cliff, deep
+  water and 40 m from everything else on the height field, but it cannot see the scattered rocks: the first place
+  it passed, (-868, -68), has a rock whose collider keeps a raft 30 m off. The mouth is at (-814, -210); the walk's
+  `cave` section is what proves a raft comes within reach. Move the cave and both must be run.
+* **Nothing of the cave can be walked into or stood on.** `CAVE_BLOCKS` is the list of its solid pieces in the
+  mouth's own frame; `Landmarks.seaCave` builds a box and a collider from each, and S100 reads the same list (no
+  top between -1 and 2 m, no gap a walker could pass). The dark inside is a solid block just behind the arch.
+* **The water in the mouth** is one dark slab and a pale line in their own kit group, moved up and down by
+  `Landmarks.setTide` together with the tide post's pointer. It has no collider. At mark 1 its top is under the sea.
+* **The mouth's frame** (`cavePoint(across, along)`) takes `CAVE.out` with x by sine and z by cosine. That is not
+  the compass bearing of `story.ts`, where north is -z.
+* **She keeps clear of the mouth.** `Game.sealDepth` reads no sea within `CAVE.keepOff` (14 m) of it, so she never
+  swims through the arch while following a rider.
+* **The arch and the water are stand-ins** made from the landmarks' own `stone`, `dark` and `paper` materials. The
+  arch reads as built stone against the cliff, and the water at high tide as a flat wall. A drawn cave would
+  replace `seaCave`'s boxes and keep `CAVE_BLOCKS` for the colliders.
+* **With no seal model** the first right tune reads her answer and a later one asks about the coat at the rock.
+* **A test that writes `game.sailing = false` by hand** leaves the player standing as if on the deck. Measure
+  anything about swimming before the raft is used, or step off as the game does.

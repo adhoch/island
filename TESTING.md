@@ -238,6 +238,7 @@ pnpm walk:mystery --out <folder> --only spine                  # only the gates,
 pnpm walk:mystery --out <folder> --only thread                 # only the ship's thread: crew finds, questions page, the bell [--difficulty easy|hard]
 pnpm walk:mystery --out <folder> --only keeper                 # only the keeper's thread: walk finds, the slate, the tide post [--difficulty easy|hard]
 pnpm walk:mystery --out <folder> --only follower               # only the follower's thread: the seal, the whistle, the flat rock [--difficulty easy|hard] (about 6 minutes each)
+pnpm walk:mystery --out <folder> --only cave                   # only the sea cave, the seal coat and the choice (about 8 minutes)
 pnpm walk:mystery --out <folder> --only spots                  # only: stand on every hide spot and landmark
 pnpm walk:mystery --out <folder> --smoke                       # only: does it boot with a story state
 ```
@@ -300,6 +301,19 @@ a seal floats about 45 m out; she rises to watch and dives if you swim at her. P
 tide post and tap the four holes in the tune's order (Easy's page names them; on Hard work each note out from the
 one before). She swims in and comes up the sand, and her page opens. Walk away and she goes back to the sea; from
 then on she is in the water off whatever shore you stand on. A wrong tune costs nothing.
+
+For the sea cave: `cave` (`at`, the mouth; `water`, the height above the sea of the water standing in it; `low`,
+whether it is low water now; `prompt`, what the rider's action would do) and `coat` (`held`, in the bag and not
+given; `worn`, kept; `given`). `sailing` and `hour` are there too. The `coat` question is `data-question="coat"`.
+The wait at the mouth and the choice are lock pages with `data-lock="choice"` on the page and `data-lock="0"` and
+`"1"` on their two buttons. `--only cave` puts the raft at the mouth with `window.__voyage.put`.
+
+By hand: with the raft built, sail north from the west beach along the cliffs to the dark arch of the sea cave.
+Close to it the action reads "Go into the sea cave". At high water the cave says it is full. With the keeper's
+last note you may wait there for low water; without it, read the tide post and come back at the right part of the
+day. At low water the action finds the seal coat. Then call the seal at the flat rock: when she lands beside you,
+choose "Keep it for now" (you swim faster, and she will ask again) or "Give it back" (the last page, and she goes
+home; by day a seal still shows off the west beach).
 
 The walk's motion check plays a scripted walk, sprint, jump and swim in fixed steps (`__island.manual(true)`,
 `__island.act('run', seconds, yaw)`) and compares where the player and the camera end with a recording

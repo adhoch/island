@@ -3611,6 +3611,367 @@ async function checkFollower(difficulty: 'easy' | 'hard') {
   else pass('S92', `${tag} the same ${lights.length} light uuids from each load to its end; pipelines before>after: ${compiled.join('; ')}; draw calls at the west beach over 20 frames: parked ${drawsParked}, her model withheld ${drawsWithout}, drawn ${drawsDrawn} (adds ${drawsDrawn - drawsParked}, limit 6); median frame time drawn ${frameDrawn.toFixed(1)} ms, parked ${frameParked.toFixed(1)} ms (reported for S93, not gated); with her model withheld the game starts, the tune adds sealAnswer and her page opens at the tune; saves with no follower thing load and play: ${loadedLines.join(', ')}; a hand-made save with her answer alone shows the question answered and she follows; after a new hunt she is back in her own water and lands for no one; no page errors`);
 }
 
+// ---- the follower's thread, second part (S101-S103): the sea cave, the seal coat and the choice, in the running game
+
+interface CaveState extends FollowerState {
+  hour: number; sailing: boolean;
+  cave: { at: { x: number; y: number; z: number }; water: number; low: boolean; prompt: string };
+  coat: { held: boolean; worn: boolean; given: boolean };
+}
+const caveState = () => ev<CaveState>('return game.state()');
+
+async function checkCave() {
+  const { freshSave } = await import('../src/game/Save');
+  const follower = await import('../src/game/follower');
+  const cave = await import('../src/game/cave');
+  const keeper = await import('../src/game/keeper');
+  const rules = await import('../src/game/rules');
+  const { TOUCH_BUTTONS } = await import('../src/player/Touch');
+  type Save = ReturnType<typeof freshSave>;
+  const { SEAL } = follower;
+  const { CAVE } = cave;
+  const s102: string[] = [], s103: string[] = [];
+  const SEAL_FILE = '**/assets/life/seal.glb';
+  const CAVE_PROMPT = 'Go into the sea cave', OFF_PROMPT = 'Step off the raft';
+  const partOfLow = (seed: number) => keeper.tideMarks(seed).indexOf(1);
+  const seeds = Array.from({ length: 200 }, (_, i) => i + 1);
+  const DAY_SEED = seeds.find((seed) => keeper.TIDE_PARTS[partOfLow(seed)].id === 'midday')!;
+  const NIGHT_SEED = seeds.find((seed) => keeper.TIDE_PARTS[partOfLow(seed)].id === 'night')!;
+  const sceneLights = () => ev<string[]>('const ids = []; ctx.engine.scene.traverse((o) => { if (o.isLight) ids.push(o.uuid); }); return ids.sort();');
+  const compiled: string[] = [];
+  let lights: string[] = [], pipelinesAtLoad = 0, loadName = '', compiledInPlay = 0, lightCount = 0;
+  /** close a page load's account: nothing compiled and no light changed since it was ready */
+  const closeLoad = async () => {
+    if (!loadName) return;
+    await settled();
+    const after = await pipelines();
+    compiledInPlay += after - pipelinesAtLoad;
+    if (after !== pipelinesAtLoad) s103.push(`${loadName}: ${after - pipelinesAtLoad} pipelines compiled`);
+    if ((await sceneLights()).join() !== lights.join()) s103.push(`${loadName}: the light uuids changed`);
+    compiled.push(`${loadName} ${pipelinesAtLoad}>${after}`);
+    loadName = '';
+  };
+  const load = async (name: string, save: unknown) => {
+    await closeLoad();
+    await loadSave(save);
+    loadName = name;
+    lights = await sceneLights();
+    lightCount = lights.length;
+    pipelinesAtLoad = await pipelines();
+  };
+  const setHour = async (hour: number) => {
+    await ev(`api.setTime(${hour}, true)`);
+    await wait(500);
+  };
+  /** the raft, with the player aboard, `along` metres out from the mouth and looking at it */
+  const ride = async (along: number) => {
+    const [x, z] = cave.cavePoint(0, along);
+    const bearing = Math.atan2(CAVE.at[0] - x, -(CAVE.at[1] - z));
+    const at = await ev<[number, number]>(`const at = window.__voyage.put(${x}, ${z}, ${bearing}); ctx.cameraRig.snapBehind(${bearing}); return at;`);
+    await wait(500);
+    return Math.hypot(at[0] - CAVE.at[0], at[1] - CAVE.at[1]);
+  };
+  const ashore = async () => {
+    await ev('game.sailing = false;');
+  };
+  const lockSeen = () => page.evaluate(() => {
+    const node = document.querySelector<HTMLElement>('#hunt .page');
+    const on = !!document.querySelector('#hunt .book.on');
+    return {
+      kind: on ? node?.dataset.lock ?? '' : '', sub: node?.querySelector('.sub')?.textContent ?? '',
+      buttons: on ? [...(node?.querySelectorAll<HTMLButtonElement>('.choices button') ?? [])].map((button) => {
+        const box = button.getBoundingClientRect();
+        return { text: button.textContent ?? '', left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+      }) : [],
+    };
+  });
+  /** the two buttons of a choice page at 640 x 360: their words, the smaller side of the smaller one, and what is wrong with them */
+  const smallScreen = async (words: string[], into: string[], name: string) => {
+    await page.setViewportSize({ width: 640, height: 360 });
+    await wait(400);
+    const lock = await lockSeen();
+    await page.screenshot({ path: `${out}/${name}-640x360.png` });
+    const touch = TOUCH_BUTTONS.map((button) => ({ label: button.label, left: 640 - button.right - button.size / 2, right: 640 - button.right + button.size / 2, top: 360 - button.bottom - button.size / 2, bottom: 360 - button.bottom + button.size / 2 }));
+    let smallest = Infinity;
+    if (lock.kind !== 'choice' || lock.buttons.map((button) => button.text).join('|') !== words.join('|')) into.push(`${name}: the page is "${lock.kind}" with buttons ${lock.buttons.map((button) => button.text).join(' / ') || 'none'}`);
+    for (const box of lock.buttons) {
+      smallest = Math.min(smallest, box.right - box.left, box.bottom - box.top);
+      if (box.left < 0 || box.top < 0 || box.right > 640 || box.bottom > 360) into.push(`${name}: "${box.text}" lies outside 640 x 360 (${box.left.toFixed(0)}, ${box.top.toFixed(0)} to ${box.right.toFixed(0)}, ${box.bottom.toFixed(0)})`);
+      for (const button of touch) if (box.left < button.right && box.right > button.left && box.top < button.bottom && box.bottom > button.top) into.push(`${name}: "${box.text}" lies under the ${button.label} touch button`);
+    }
+    if (!(smallest >= 44)) into.push(`${name}: the smaller button is ${smallest.toFixed(0)} px on its short side`);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await wait(300);
+    return smallest;
+  };
+  const pick = async (choice: number) => {
+    await page.click(`#hunt .page .choices button[data-lock="${choice}"]`);
+    await wait(500);
+  };
+  const seal = async () => (await caveState()).seal!;
+  /** watch her, the game stepped half a second at a time, until `done` or for `seconds` of game time */
+  const watch = async (done: (seen: SealSeen) => boolean, seconds: number, each?: (seen: SealSeen) => void) => {
+    for (let took = 0; ; took += 0.5) {
+      const seen = await seal();
+      each?.(seen);
+      if (done(seen) || took >= seconds) return { seen, took, ok: done(seen) };
+      await stepGame(15);
+    }
+  };
+  const landing: string[] = follower.LANDING_MODES;
+  const atRock = async () => {
+    await standBeside((await caveState()).whistle.rock, 1.6);
+    await wait(300);
+  };
+  /** E at the rock, then the notes if the tune's page opens */
+  const play = async (notes: number[]) => {
+    await key('KeyE');
+    await wait(200);
+    for (const note of notes) {
+      await page.click(`#hunt .page .choices button[data-lock="${note}"]`);
+      await wait(150);
+    }
+    await wait(350);
+  };
+  /** metres a second swum over three seconds of game time, out to sea from the west beach */
+  const swimSpeed = async () => {
+    const deep = await ev<[number, number]>(`for (let x = ${SEAL.home[0]}; x > -990; x -= 5) if (ctx.hf.height(x, ${SEAL.home[1]}) < -4 && ctx.hf.height(x - 30, ${SEAL.home[1]}) < -4) return [x, ${SEAL.home[1]}]; return [0, 0];`);
+    if (!deep[0]) s102.push('no deep water west of her home to swim in');
+    await ashore();
+    await placeAt(deep[0], deep[1], -Math.PI / 2);
+    await stepGame(30);
+    await ev(`api.act('run', 30, ${-Math.PI / 2})`);
+    await stepGame(45);
+    const from = await player(), t0 = await gameTime();
+    await stepGame(90);
+    const to = await player(), t1 = await gameTime();
+    await ev("api.act('idle', 0.1)");
+    await stepGame(3);
+    if (from.state !== 'swim' || to.state !== 'swim') s102.push(`the swim was measured ${from.state} to ${to.state}`);
+    return Math.hypot(to.pos[0] - from.pos[0], to.pos[2] - from.pos[2]) / (t1 - t0);
+  };
+
+  // ---- S101: the cave, on a seed with low water by day and one with low water at night
+  let baseSwim = 0;
+  for (const SEED of [DAY_SEED, NIGHT_SEED]) {
+    const problems: string[] = [];
+    const marks = keeper.tideMarks(SEED), low = marks.indexOf(1), high = marks.indexOf(4);
+    const lowPart = keeper.TIDE_PARTS[low], highHour = keeper.TIDE_PARTS[high].wait;
+    const fresh: Save = { ...freshSave(), seed: SEED, difficulty: 'easy', finder: false };
+    await load(`seed ${SEED}, no note`, fresh);
+    // the plain swim, measured before anyone has ridden the raft in this load
+    if (SEED === DAY_SEED) baseSwim = await swimSpeed();
+    // on foot and swimming at the mouth: no cave prompt
+    const afoot: string[] = [];
+    for (const along of [0.3, 6]) {
+      const [x, z] = cave.cavePoint(0, along);
+      const stood = await placeAt(x, z, 0);
+      await wait(300);
+      const prompt = await promptText();
+      afoot.push(stood.state);
+      if (prompt.includes('cave')) problems.push(`${stood.state} ${along} m from the mouth the prompt is "${prompt}"`);
+    }
+    if (!afoot.includes('swim') || afoot.every((state) => state === 'swim')) problems.push(`at the mouth the player was ${afoot.join(' and ')}, not once on foot and once swimming`);
+    // riding: within reach the prompt is the cave's; 20 m off it is the raft's own
+    const nearBy = await ride(7);
+    const nearPrompt = await promptText();
+    if (nearBy > CAVE.reach || nearPrompt !== CAVE_PROMPT) problems.push(`riding ${nearBy.toFixed(1)} m from the mouth the prompt is "${nearPrompt}"`);
+    // the water in the mouth over the four parts of the day
+    const heights: number[] = [];
+    for (let part = 0; part < keeper.TIDE_PARTS.length; part++) {
+      await setHour(keeper.TIDE_PARTS[part].wait);
+      const seen = await caveState();
+      heights.push(seen.cave.water);
+      if (seen.cave.low !== (part === low)) problems.push(`in the ${keeper.TIDE_PARTS[part].id} the game says low water ${seen.cave.low}`);
+      if (part === low || part === high) await page.screenshot({ path: `${out}/cave-seed${SEED}-mark${marks[part]}-${keeper.TIDE_PARTS[part].id}.png` });
+    }
+    if (new Set(heights.map((height) => height.toFixed(2))).size !== 4 || heights.indexOf(Math.min(...heights)) !== low) problems.push(`the water stands at ${heights.map((height) => height.toFixed(2)).join(', ')} m, not four heights with the lowest at low water`);
+    // high water without the note: the line, and nothing kept
+    await setHour(highHour);
+    let before = await savedText();
+    await key('KeyE');
+    await wait(300);
+    let line = await said();
+    let state = await caveState();
+    if (line !== `${cave.CAVE_LINES.full} ${cave.CAVE_LINES.post}` || state.locking || state.reading || (await savedText()) !== before) problems.push(`at high water without the note the action said "${line}" (page open ${state.locking || state.reading})`);
+    const farBy = await ride(20);
+    const farPrompt = await promptText();
+    if (farBy < 19 || farPrompt !== OFF_PROMPT) problems.push(`riding ${farBy.toFixed(1)} m from the mouth the prompt is "${farPrompt}"`);
+
+    // with the keeper's note: the wait page, the wait, the coat
+    await load(`seed ${SEED}, the note`, { ...fresh, made: ['keeperNote'] });
+    await ride(7);
+    await setHour(highHour);
+    before = await savedText();
+    await key('KeyE');
+    await wait(300);
+    const smallest = await smallScreen(cave.WAIT_CHOICES, problems, `cave-wait-seed${SEED}`);
+    await pick(0);
+    state = await caveState();
+    line = await said();
+    if (!state.cave.low || keeper.TIDE_PARTS.findIndex((part) => part.wait === state.hour) !== low || (await savedText()) !== before) problems.push(`"${cave.WAIT_CHOICES[0]}" left the clock at ${state.hour} (low water ${state.cave.low}), said "${line}"`);
+    await page.screenshot({ path: `${out}/cave-seed${SEED}-after-the-wait.png` });
+    await key('KeyE');
+    await wait(400);
+    state = await caveState();
+    const shown = await pageSeen();
+    const save = JSON.parse(await savedText()) as Save;
+    if (!state.reading || shown.heading !== cave.COAT_PAGE.heading || shown.text !== cave.COAT_PAGE.text || save.made.filter((id) => id === 'sealCoat').length !== 1 || !state.coat.held) problems.push(`at low water the action gave made ${save.made}, reading ${state.reading}, heading "${shown.heading}"`);
+    if (SEED === DAY_SEED) await page.screenshot({ path: `${out}/cave-coat-page.png` });
+    await closePage();
+    await openBag();
+    const question = (await questionsSeen()).find((entry) => entry.id === 'coat');
+    if (question?.state !== 'answered') problems.push(`the coat question shows ${question?.state ?? 'nothing'}`);
+    await closeBag();
+    // again at low water: nothing more to find
+    before = await savedText();
+    await key('KeyE');
+    await wait(300);
+    line = await said();
+    if (line !== cave.CAVE_LINES.empty || (await savedText()) !== before) problems.push(`a second visit said "${line}"`);
+
+    if (problems.length) for (const problem of problems) fail('S101', `(seed ${SEED}) ${problem}`);
+    else pass('S101', `(seed ${SEED}, low water at ${lowPart.id}) on foot and swimming at the mouth (${afoot.join(', ')}) there is no cave prompt; riding ${nearBy.toFixed(1)} m off (reach ${CAVE.reach} m) the prompt is "${nearPrompt}" and ${farBy.toFixed(1)} m off (20 m) it is "${farPrompt}"; at high water without the note the action says the line and keeps the save; with the note the page has 2 buttons, the smaller ${smallest.toFixed(0)} px on its short side (at least 44) inside 640 x 360, and "${cave.WAIT_CHOICES[0]}" moves the clock to ${lowPart.id} with the save unchanged; the water in the mouth stands at 4 heights (${heights.map((height, part) => `${keeper.TIDE_PARTS[part].id} ${height.toFixed(2)}`).join(', ')} m), lowest at low water; at low water the action gives the coat once and opens its page; the coat question shows answered`);
+  }
+
+  // ---- S102: the choice
+  const SEED = DAY_SEED;
+  const right = follower.tune(SEED);
+  const fresh: Save = { ...freshSave(), seed: SEED, difficulty: 'easy', finder: false };
+  const withWhistle = rules.collectItem(fresh, follower.WHISTLE).save;
+  const answered: Save = { ...withWhistle, made: ['confession', 'keeperNote', ...follower.ROCK.gives] };
+  const withCoat: Save = { ...answered, made: [...answered.made, ...CAVE.gives] };
+  await load('the coat in the bag', withCoat);
+  const beforeChoosing = (await swimSpeed()) / baseSwim;
+  await atRock();
+  await play(right);
+  let landed = await watch((now) => now.mode === 'ashore', SEAL.landWithin);
+  await wait(500);
+  let state = await caveState();
+  if (!landed.ok || !state.locking) s102.push(`the tune with the coat: she is ${landed.seen.mode} after ${landed.took.toFixed(0)} s, a page open ${state.locking}`);
+  const lock = await lockSeen();
+  if (lock.sub !== cave.CHOICE_LINES.ask) s102.push(`the choice page asks "${lock.sub}"`);
+  await page.screenshot({ path: `${out}/cave-choice.png` });
+  const smallest = await smallScreen(cave.COAT_CHOICES, s102, 'cave-choice');
+  let before = await savedText();
+  await pick(1);
+  let line = await said();
+  state = await caveState();
+  let save = JSON.parse(await savedText()) as Save;
+  if (line !== cave.CHOICE_LINES.keep || state.locking || !state.coat.worn || save.made.length !== withCoat.made.length + 1 || !save.made.includes('coatKept')) s102.push(`"${cave.COAT_CHOICES[1]}" said "${line}", worn ${state.coat.worn}, made ${save.made}`);
+  const afterKeeping = (await swimSpeed()) / baseSwim;
+  if (!(beforeChoosing > 0.97 && beforeChoosing < 1.03)) s102.push(`before choosing the swim is ${beforeChoosing.toFixed(2)} times the plain swim`);
+  if (!(afterKeeping >= 1.5 && afterKeeping <= 1.7)) s102.push(`wearing the coat the swim is ${afterKeeping.toFixed(2)} times the plain swim`);
+  // she has left; called again, she is asked about again
+  const left = await watch((now) => !landing.includes(now.mode), 60);
+  if (!left.ok) s102.push(`with the player out at sea she is still ${left.seen.mode} after 60 s`);
+  await atRock();
+  await play(right);
+  landed = await watch((now) => now.mode === 'ashore', SEAL.landWithin);
+  await wait(500);
+  state = await caveState();
+  if (!landed.ok || !state.locking || (await lockSeen()).kind !== 'choice') s102.push(`called again she is ${landed.seen.mode} and the choice page is ${state.locking ? 'open' : 'not open'}`);
+  before = await savedText();
+  await pick(0);
+  state = await caveState();
+  const last = await pageSeen();
+  save = JSON.parse(await savedText()) as Save;
+  if (!state.reading || last.heading !== cave.LAST_PAGE.heading || last.text !== cave.LAST_PAGE.text || !state.coat.given || state.coat.held || !save.made.includes('coatGiven')) s102.push(`"${cave.COAT_CHOICES[0]}" opened "${last.heading}", given ${state.coat.given}, made ${save.made}`);
+  await page.screenshot({ path: `${out}/cave-last-page.png` });
+  await closePage();
+  const toSea = await watch((now) => !['walkUp', 'ashore', 'walkDown'].includes(now.mode) && now.depth > 0, 30);
+  await page.screenshot({ path: `${out}/cave-going-home.png` });
+  const toGone = await watch((now) => !now.drawn, 60);
+  if (!toSea.ok) s102.push(`30 s after the gift she is ${toSea.seen.mode} in ${toSea.seen.depth.toFixed(2)} m of sea`);
+  if (!toGone.ok) s102.push(`${(toSea.took + 60).toFixed(0)} s after the gift she is still drawn (${toGone.seen.mode})`);
+  const afterGiving = (await swimSpeed()) / baseSwim;
+  if (!(afterGiving > 0.97 && afterGiving < 1.03)) s102.push(`after giving the swim is ${afterGiving.toFixed(2)} times the plain swim`);
+  await atRock();
+  before = await savedText();
+  const landingsBefore = (await seal()).landings;
+  await play(right);
+  line = await said();
+  let landedAfter = false;
+  const quiet = await watch(() => false, 60, (now) => { landedAfter ||= landing.includes(now.mode); });
+  if (line !== follower.WHISTLE_LINES.home || (await savedText()) !== before || landedAfter || quiet.seen.landings !== landingsBefore) s102.push(`the tune after the gift said "${line}"; landings ${quiet.seen.landings - landingsBefore}, a landing begun ${landedAfter}`);
+  if (s102.length) for (const problem of s102) fail('S102', problem);
+  else pass('S102', `(seed ${SEED}) with the coat the tune brings her ashore and the choice page opens: 2 buttons, the smaller ${smallest.toFixed(0)} px on its short side (at least 44), inside 640 x 360 and clear of the touch buttons; plain swim ${baseSwim.toFixed(2)} m/s; before choosing ${beforeChoosing.toFixed(2)} times that (1); after "${cave.COAT_CHOICES[1]}" ${afterKeeping.toFixed(2)} times (1.5 to 1.7); called again the choice opens again; "${cave.COAT_CHOICES[0]}" opens the last page, she is in the sea ${toSea.took.toFixed(1)} s later (at most 30) and not drawn ${(toSea.took + toGone.took).toFixed(1)} s after the gift (at most 60 more); after giving the swim is ${afterGiving.toFixed(2)} times (1); the tune again says the gone-home line and ${quiet.seen.landings - landingsBefore} landings follow in 60 s`);
+
+  // ---- S103: her afterwards, the mouth kept clear, no model, a new hunt, the cost
+  // by day a seal is seen in her home water from the west beach; at night none
+  await setHour(12.5);
+  await placeAt(-764, 178, -Math.PI / 2);
+  const homeGap = (seen: SealSeen) => Math.hypot(seen.place.x - SEAL.home[0], seen.place.z - SEAL.home[1]);
+  const byDay = await watch((now) => now.drawn && homeGap(now) <= SEAL.homeWater, 60);
+  if (!byDay.ok) s103.push(`by day after the gift no seal is drawn within ${SEAL.homeWater} m of her home in 60 s (${byDay.seen.mode}, ${homeGap(byDay.seen).toFixed(0)} m)`);
+  await page.screenshot({ path: `${out}/cave-home-by-day.png` });
+  await setHour(22);
+  const dived = await watch((now) => !now.drawn, 30);
+  let drawnAtNight = 0;
+  await watch(() => false, 60, (now) => { if (now.drawn) drawnAtNight++; });
+  if (!dived.ok || drawnAtNight) s103.push(`at night after the gift she is drawn (${dived.ok ? `${drawnAtNight} of 120 looks` : `still up after 30 s`})`);
+  // a new hunt after the gift: everything as at the start
+  await setHour(12.5);
+  await openBag();
+  await page.click('#hunt [data-action="newHunt"]');
+  await page.click('#hunt [data-action="newHunt"]');
+  await wait(600);
+  await closeBag();
+  save = JSON.parse(await savedText()) as Save;
+  state = await caveState();
+  const factor = await ev<number>('return game.d.player.swimFactor');
+  const newHigh = keeper.TIDE_PARTS[keeper.tideMarks(save.seed).indexOf(4)].wait;
+  await ride(7);
+  await setHour(newHigh);
+  before = await savedText();
+  await key('KeyE');
+  await wait(300);
+  line = await said();
+  if (save.made.some((id) => cave.isCaveThing(id) || cave.isCoatMarker(id)) || state.coat.held || state.coat.worn || state.coat.given || factor !== 1 || line !== `${cave.CAVE_LINES.full} ${cave.CAVE_LINES.post}` || (await savedText()) !== before) s103.push(`after a new hunt: made ${save.made}, coat ${JSON.stringify(state.coat)}, swim factor ${factor}, the cave said "${line}"`);
+  await ashore();
+  // after her answer, a rider at the mouth for 60 s: she keeps clear of it
+  await load('her answer, riding at the mouth', answered);
+  await ride(7);
+  let least = Infinity, looks = 0;
+  await watch(() => false, 60, (now) => {
+    if (!now.drawn) return;
+    looks++;
+    least = Math.min(least, Math.hypot(now.place.x - CAVE.at[0], now.place.z - CAVE.at[1]));
+  });
+  await page.screenshot({ path: `${out}/cave-rider-and-seal.png` });
+  if (least < 12) s103.push(`with the rider at the mouth she came ${least.toFixed(1)} m from it`);
+  await ashore();
+  // her model withheld: the first right tune reads her answer, the next asks about the coat
+  await closeLoad();
+  await page.route(SEAL_FILE, (route) => route.abort());
+  await loadSave({ ...withWhistle, made: ['confession', 'keeperNote', ...CAVE.gives] });
+  loadName = 'her model withheld';
+  lights = await sceneLights();
+  pipelinesAtLoad = await pipelines();
+  state = await caveState();
+  if (state.seal !== null) s103.push('with her file refused there is still a seal');
+  await atRock();
+  await play(right);
+  state = await caveState();
+  const first = await pageSeen();
+  if (!state.reading || first.heading !== follower.SEAL_ANSWER.heading) s103.push(`without her model the first tune opened "${first.heading}" (reading ${state.reading})`);
+  await closePage();
+  await play(right);
+  const second = await lockSeen();
+  if (second.kind !== 'choice' || second.buttons.map((button) => button.text).join('|') !== cave.COAT_CHOICES.join('|')) s103.push(`without her model the next tune opened "${second.kind}" with ${second.buttons.map((button) => button.text).join(' / ') || 'no buttons'}`);
+  await pick(0);
+  state = await caveState();
+  if (!state.reading || !state.coat.given) s103.push(`without her model "${cave.COAT_CHOICES[0]}" left reading ${state.reading}, given ${state.coat.given}`);
+  await closePage();
+  await closeLoad();
+  await page.unroute(SEAL_FILE);
+  const errors = pageErrors();
+  if (errors.length) s103.push(`page errors: ${errors.join(' | ')}`);
+  if (s103.length) for (const problem of s103) fail('S103', problem);
+  else pass('S103', `after the gift, by day a seal is drawn ${homeGap(byDay.seen).toFixed(0)} m from her home (at most ${SEAL.homeWater}) ${byDay.took.toFixed(1)} s after the player stands on the west beach (at most 60); at night she is under ${dived.took.toFixed(1)} s after dark and drawn in 0 of 120 looks over the next 60 s; a new hunt after the gift leaves no coat, swim factor ${factor} and the cave shut at high water as at the start; with the rider at the mouth for 60 s after her answer she is drawn in ${looks} of 121 looks and never nearer than ${Number.isFinite(least) ? least.toFixed(1) : 'any'} m to it (at least 12); with her model withheld the first right tune opens her answer page and the next opens the choice at the rock; pipelines compiled after load ${compiledInPlay} (${compiled.join('; ')}); the same ${lightCount} light uuids from each load to its end; page errors ${errors.length}`);
+}
+
+
 try {
   if (a.get('only', '') === 'raft') {
     await boot('tod=noon');
@@ -3644,6 +4005,9 @@ try {
     // (--difficulty easy or hard walks one of the two)
     await boot('tod=noon');
     for (const difficulty of a.has('difficulty') ? [a.get('difficulty', 'easy') as 'easy' | 'hard'] : (['easy', 'hard'] as const)) await checkKeeper(difficulty);
+  } else if (a.get('only', '') === 'cave') {
+    await boot('tod=noon');
+    await checkCave();
   } else if (a.get('only', '') === 'follower') {
     // (--difficulty easy or hard walks one of the two)
     await boot('tod=noon');

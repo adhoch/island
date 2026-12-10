@@ -57,6 +57,8 @@ export class Player {
   private lastFootPhase = 0;
   surface: Surface = 'sand';
   waterDepth = 0;
+  /** how much faster than usual this player swims (the seal coat: see cave.ts) */
+  swimFactor = 1;
   waterLevel = -Infinity;
   onStep: ((e: StepEvent) => void) | null = null;
   /**
@@ -235,7 +237,7 @@ export class Player {
       wz /= Math.hypot(wx, wz) || 1;
     }
     const swim = this.state === 'swim';
-    let top = swim ? (intent.sprint ? SWIM_FAST : SWIM) : intent.sprint ? SPRINT : intent.walk ? WALK : RUN;
+    let top = swim ? (intent.sprint ? SWIM_FAST : SWIM) * this.swimFactor : intent.sprint ? SPRINT : intent.walk ? WALK : RUN;
     if (!swim && mag < 0.55 && !intent.sprint) top = THREE.MathUtils.lerp(WALK, RUN, Math.max(0, mag - 0.2) / 0.35);
     // wading slows you down
     if (!swim && this.waterDepth > 0.25) top *= THREE.MathUtils.lerp(1, 0.55, Math.min(1, (this.waterDepth - 0.25) / 0.9));

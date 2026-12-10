@@ -24,7 +24,7 @@ import type { Sky } from '../sky/Sky';
 import type { Lighthouse } from '../world/Lighthouse';
 import { ITEMS, MADE, HIDDEN_WEAPONS, has, holdable, kindOf, pickSpots, thing, type ItemDef, type HideSpot, type Thing } from './items';
 import { BELL_CHOICES, bellLines, isCrewFind, isThreadThing, questionsView, ringBell, threadPage, type ThreadPage } from './thread';
-import { CAVE, CAVE_LINES, WAIT_CHOICES, enterCave } from './cave';
+import { CAVE, CAVE_LINES, CHOICE_LINES, COAT_CHOICES, LAST_PAGE, WAIT_CHOICES, choiceOffered, chooseCoat, coatGiven, enterCave, holdsCoat, swimFactor, wearsCoat, type CoatChoice } from './cave';
 import { POST_CHOICES, TIDE_PARTS, isWalkFind, lowWater, postLines, readPost, readSlate, tideMark } from './keeper';
 import { HOLES, ROCK, SEAL, WHISTLE, WHISTLE_LINES, answered as sealAnswered, blowWhistle, hasWhistle, sealDrawn, sealStart, sealStep, whistleLines, type SealState } from './follower';
 import type { Seal } from './Seal';
@@ -257,6 +257,7 @@ export class Game {
     this.journal.update(dt);
     this.warm();
     this.landmarks.setTide(tideMark(this.save.seed, this.d.tod.hour));
+    this.d.player.swimFactor = swimFactor(this.save);
     if (shown && input.hit('KeyJ')) this.journal.toggle();
     camera.getWorldDirection(this.fwd);
     const facing = (Math.atan2(this.fwd.x, -this.fwd.z) * 180) / Math.PI;
@@ -447,6 +448,8 @@ export class Game {
       hour: this.d.tod.hour,
       /** the sea cave: its mouth, the height of the water in it, whether it is low water now, and what the grab control would do */
       cave: { at: at(this.landmarks.points.get('seaCave')!), water: this.landmarks.caveWaterHeight, low: lowWater(this.save.seed, this.d.tod.hour), prompt: this.sailing ? this.riderTarget().prompt : '' },
+      /** the seal coat: in the bag, worn (kept), given back */
+      coat: { held: holdsCoat(this.save), worn: wearsCoat(this.save), given: coatGiven(this.save) },
       /** the follower's thread: the flat rock, the whistle notes sounded so far, and the halves of the tune its page would show */
       whistle: { rock: at(this.landmarks.points.get('sealRock')!), notes: this.toots, lines: whistleLines(this.save) },
       /** the seal (null when her model could not be had): what she is doing, where, and the sea and the ground there */
@@ -505,17 +508,51 @@ export class Game {
     const { seal, player } = this.d;
     if (!seal) return;
     const landings = this.sealState.landings;
-    this.sealState = sealStep(this.sealState, { player: [player.pos.x, player.pos.z], answered: sealAnswered(this.save), called: this.sealCalled, depth: this.sealDepth }, dt);
+    const hour = this.d.tod.hour;
+    this.sealState = sealStep(this.sealState, {
+      player: [player.pos.x, player.pos.z], answered: sealAnswered(this.save), called: this.sealCalled, depth: this.sealDepth,
+      gone: coatGiven(this.save), night: hour < 6 || hour >= 20,
+    }, dt);
     this.sealCalled = false;
     const { x, z } = this.sealState;
     seal.place(this.sealState, this.d.sealSea(x, z), this.groundAt, player.pos, dt);
-    if (!this.answerDue || this.sealState.landings === landings) return;
-    // she has landed for the first time since the tune that gave her answer: her page opens by itself if the player
-    // is standing by with nothing else open; otherwise it waits on the questions page
-    this.answerDue = false;
+    if (this.sealState.landings === landings) return;
+    // she has just landed. The first time since the tune that gave her answer, her page opens by itself if the player
+    // is standing by with nothing else open (otherwise it waits on the questions page). At any other landing,
+    // someone standing by with the seal coat is asked what to do with it.
     const near = Math.hypot(player.pos.x - x, player.pos.z - z) <= SEAL.leaveAt;
-    const page = threadPage(this.save, ROCK.gives[0]);
-    if (page && free && near && !this.sailing && player.state === 'ground') this.openThreadPage(page);
+    const standingBy = free && near && !this.sailing && player.state === 'ground';
+    if (this.answerDue) {
+      this.answerDue = false;
+      const page = threadPage(this.save, ROCK.gives[0]);
+      if (page && standingBy) this.openThreadPage(page);
+      return;
+    }
+    if (standingBy && choiceOffered(this.save, true)) this.offerCoat();
+  }
+
+  /** the choice page: give the seal coat back, or keep it for now */
+  private offerCoat() {
+    const choices: CoatChoice[] = ['give', 'keep'];
+    this.journal.openLock({
+      kind: 'choice', title: 'The seal coat', choices: [0, 1], slots: 1, letters: false, answer: null, pictures: null, labels: COAT_CHOICES,
+      sub: CHOICE_LINES.ask,
+    }, ([picked]) => this.choose(choices[picked]));
+  }
+
+  /** give the coat back (the last page opens, and she goes home) or keep it (a line; she can be asked again) */
+  private choose(choice: CoatChoice) {
+    const outcome = chooseCoat(this.save, choice);
+    if (outcome.gave.length) {
+      this.save = outcome.save;
+      this.changed();
+    }
+    if (!outcome.given) {
+      this.journal.tell(outcome.line);
+      return;
+    }
+    this.fanfare();
+    this.openThreadPage(LAST_PAGE);
   }
 
   private setDifficulty(difficulty: Difficulty) {
@@ -1150,6 +1187,9 @@ export class Game {
       // with no seal to come, her page opens at the tune
       if (!this.d.seal) return this.read(outcome.gave[0]);
       this.answerDue = true;
+    } else if (!this.d.seal && choiceOffered(this.save, true)) {
+      // with no seal to land, the tune itself asks about the coat
+      return this.offerCoat();
     }
     this.journal.tell(this.d.seal && this.sealState.mode === 'ashore' ? WHISTLE_LINES.here : outcome.line);
   }

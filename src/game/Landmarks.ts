@@ -19,6 +19,7 @@ import { CHEST, MARKS, MOORINGS } from './voyage';
 import { BELL } from './thread';
 import { POST, SLATE } from './keeper';
 import { ROCK } from './follower';
+import { CAVE, CAVE_BLOCKS, CAVE_WATER, cavePoint } from './cave';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 
@@ -33,6 +34,9 @@ export class Landmarks {
   /** the tide post's pointer: the one landmark that moves (see setTide) */
   private pointerKit = new KitBuilder();
   private tidePointer = new THREE.Group();
+  /** the water in the sea cave's mouth: it rises and falls with the pointer (see setTide) */
+  private caveKit = new KitBuilder();
+  private caveWater = new THREE.Group();
   /** the height above the sea of the pointer at mark 1, and how far apart the marks are */
   private pointerBase = 0;
   static readonly MARK_STEP = 0.34;
@@ -64,6 +68,7 @@ export class Landmarks {
     this.slate(SLATE.at, lighthouse);
     this.tidePost(POST.at);
     this.sealRock(ROCK.at);
+    this.seaCave();
     this.paint.transparent = true;
     this.paint.depthWrite = false;
     this.paint.fog = false;
@@ -75,6 +80,8 @@ export class Landmarks {
     this.kit.build(this.group);
     this.pointerKit.build(this.tidePointer);
     this.group.add(this.tidePointer);
+    this.caveKit.build(this.caveWater);
+    this.group.add(this.caveWater);
   }
 
   /** the ground, or the deck or floor standing on it */
@@ -173,9 +180,33 @@ export class Landmarks {
     this.points.set('sealRock', V(x, y, z));
   }
 
-  /** stand the tide post's pointer at a water mark, 1 (the lowest) to 4 */
+  /**
+   * The sea cave under the west cliffs (cave.ts): an arch of stone against the cliff, a dark inside that is solid
+   * just behind the arch, and the water in the mouth, a dark slab with a pale line of foam along its top.
+   */
+  private seaCave() {
+    for (const block of CAVE_BLOCKS) {
+      const [x, z] = cavePoint(block.across, block.along);
+      const height = block.top - block.bottom;
+      this.kit.add(block.part === 'inside' ? this.dark : this.stone, box(block.width, height, block.depth, V(x, block.bottom + height / 2, z), [0, CAVE.out, 0], 2.5));
+      this.colliders.box(x, z, block.width / 2, block.depth / 2, -CAVE.out, block.bottom, block.top);
+    }
+    const [x, z] = cavePoint(0, CAVE_WATER.along);
+    const deep = 3;
+    this.caveKit.add(this.dark, box(CAVE_WATER.width, deep, CAVE_WATER.depth, V(x, CAVE_WATER.low - deep / 2, z), [0, CAVE.out, 0]));
+    this.caveKit.add(this.paper, box(CAVE_WATER.width, 0.07, CAVE_WATER.depth + 0.04, V(x, CAVE_WATER.low, z), [0, CAVE.out, 0]));
+    this.points.set('seaCave', V(CAVE.at[0], 0, CAVE.at[1]));
+  }
+
+  /** stand the tide post's pointer, and the water in the sea cave's mouth, at a water mark, 1 (the lowest) to 4 */
   setTide(mark: number) {
     this.tidePointer.position.y = (mark - 1) * Landmarks.MARK_STEP;
+    this.caveWater.position.y = (mark - 1) * CAVE_WATER.step;
+  }
+
+  /** the height above the sea of the top of the water in the sea cave's mouth */
+  get caveWaterHeight() {
+    return CAVE_WATER.low + this.caveWater.position.y;
   }
 
   /** the height above the sea the pointer stands at */

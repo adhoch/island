@@ -20,7 +20,7 @@ import {
 } from '../src/game/story';
 import { ISLETS, LIGHTHOUSE } from '../src/world/layout';
 import {
-  CAVE, CAVE_LINES, CHOICE, CHOICE_LINES, COAT_CHOICES, COAT_PAGE, COAT_QUESTION, COAT_SWIM, LAST_PAGE, WAIT_CHOICES, cavePage, choiceOffered, chooseCoat, coatFound, coatGiven, enterCave, holdsCoat, isCaveThing,
+  CAVE, CAVE_BLOCKS, CAVE_LINES, CAVE_WATER, CHOICE, CHOICE_LINES, COAT_CHOICES, COAT_PAGE, COAT_QUESTION, COAT_SWIM, LAST_PAGE, WAIT_CHOICES, cavePage, choiceOffered, chooseCoat, coatFound, coatGiven, enterCave, holdsCoat, isCaveThing,
   isCoatMarker, swimFactor, wearsCoat,
 } from '../src/game/cave';
 import { loadHeightfield } from './lib/heightfield-node';
@@ -1740,7 +1740,20 @@ criterion('S37', (problems) => {
     ];
     const nearest = used.map((place) => ({ id: place.id, gap: Math.hypot(place.at[0] - x, place.at[1] - z) })).sort((a, b) => a.gap - b.gap)[0];
     if (nearest.gap < CLEAR) problems.push(`${nearest.id} is ${nearest.gap.toFixed(0)} m from the mouth`);
-    return `the mouth at ${x},${z}: the cliff behind rises ${cliff.toFixed(1)} m within 12 m (needs ${CLIFF}); the sea 3 to 12 m in front is ${shallowest.toFixed(1)} m deep at its shallowest (needs ${DEEP}); of ${used.length} moorings, landmarks and hide spots the nearest is ${nearest.id}, ${nearest.gap.toFixed(0)} m off (needs ${CLEAR})`;
+    // the cave's own pieces: none can be stepped onto, and together they close the mouth to a walker
+    const WALKER = 0.8;
+    const steppable = CAVE_BLOCKS.filter((block) => block.top > -1 && block.top <= 2);
+    if (steppable.length) problems.push(`${steppable.length} of the cave's blocks have a top a rider could step onto`);
+    const walls = CAVE_BLOCKS.filter((block) => block.bottom <= 0.2 && block.top > 2).map((block) => [block.across - block.width / 2, block.across + block.width / 2]).sort((a, b) => a[0] - b[0]);
+    let widestGap = 0, reached = walls[0]?.[0] ?? 0;
+    for (const [from, to] of walls) {
+      widestGap = Math.max(widestGap, from - reached);
+      reached = Math.max(reached, to);
+    }
+    const span = walls.length ? reached - walls[0][0] : 0;
+    if (walls.length < 3 || widestGap > WALKER || span < CAVE_WATER.width) problems.push(`the cave's blocks leave a gap ${widestGap.toFixed(2)} m wide across a mouth of ${span.toFixed(1)} m`);
+    const tops = CAVE_BLOCKS.map((block) => block.top);
+    return `the cave's ${CAVE_BLOCKS.length} blocks have tops from ${Math.min(...tops)} to ${Math.max(...tops)} m, none between -1 and 2 m; across ${span.toFixed(1)} m of mouth the widest gap between them is ${widestGap.toFixed(2)} m (a walker needs ${WALKER}); the mouth at ${x},${z}: the cliff behind rises ${cliff.toFixed(1)} m within 12 m (needs ${CLIFF}); the sea 3 to 12 m in front is ${shallowest.toFixed(1)} m deep at its shallowest (needs ${DEEP}); of ${used.length} moorings, landmarks and hide spots the nearest is ${nearest.id}, ${nearest.gap.toFixed(0)} m off (needs ${CLEAR})`;
   });
 
   const withMade = (save: SaveData, ...ids: string[]): SaveData => ({ ...save, made: [...save.made, ...ids] });

@@ -20,12 +20,46 @@ import { TIDE_PARTS, lowWater, noteRead, tideMarks } from './keeper';
  * near a raft must be to go in, how far the seal keeps off, and what it gives.
  */
 export const CAVE: { at: V2; out: number; reach: number; keepOff: number; gives: string[] } = {
-  at: [-868, -68],
-  out: (260 * Math.PI) / 180,
+  at: [-814, -210],
+  out: (250 * Math.PI) / 180,
   reach: 9,
   keepOff: 14,
   gives: ['sealCoat'],
 };
+
+/**
+ * The cave's solid pieces, in the mouth's own frame: `across` the mouth (to the left of someone looking out to sea
+ * is negative), `along` the way out (negative is into the cliff), a width across, a depth along, and the heights of
+ * the bottom and the top above the sea. Two pillars and a lintel make the arch; the dark inside is a solid block
+ * just behind it, so the cave cannot be walked into. Landmarks.ts builds them and makes each a collider.
+ */
+export interface CaveBlock {
+  part: 'pillar' | 'lintel' | 'inside';
+  across: number;
+  along: number;
+  width: number;
+  depth: number;
+  bottom: number;
+  top: number;
+}
+export const CAVE_BLOCKS: CaveBlock[] = [
+  { part: 'pillar', across: -3.3, along: -0.4, width: 1.8, depth: 2.8, bottom: -3, top: 5.0 },
+  { part: 'pillar', across: 3.3, along: -0.4, width: 1.8, depth: 2.8, bottom: -3, top: 5.0 },
+  { part: 'lintel', across: 0, along: -0.4, width: 8.4, depth: 2.8, bottom: 3.7, top: 5.8 },
+  { part: 'inside', across: 0, along: -1.9, width: 5.2, depth: 1.6, bottom: -3, top: 3.9 },
+];
+
+/**
+ * The water in the mouth: a slab between the pillars whose top stands at the tide's mark, `low` at mark 1 (under the
+ * sea's own surface, so the mouth stands open) and `step` higher for each mark above it.
+ */
+export const CAVE_WATER = { along: 0.55, width: 4.8, depth: 0.5, low: -0.5, step: 1.1 };
+
+/** the place in the world of a point in the mouth's frame */
+export function cavePoint(across: number, along: number): V2 {
+  const [x, z] = CAVE.at, sine = Math.sin(CAVE.out), cosine = Math.cos(CAVE.out);
+  return [x + cosine * across + sine * along, z - sine * across + cosine * along];
+}
 
 const COAT = CAVE.gives[0];
 /** the choice's two markers (things of MADE with no page): the coat kept for now, and the coat given back */

@@ -24,7 +24,8 @@ import type { Sky } from '../sky/Sky';
 import type { Lighthouse } from '../world/Lighthouse';
 import { ITEMS, MADE, HIDDEN_WEAPONS, has, holdable, kindOf, pickSpots, thing, type ItemDef, type HideSpot, type Thing } from './items';
 import { BELL_CHOICES, bellLines, isCrewFind, isThreadThing, questionsView, ringBell, threadPage, type ThreadPage } from './thread';
-import { POST_CHOICES, TIDE_PARTS, isWalkFind, postLines, readPost, readSlate, tideMark } from './keeper';
+import { CAVE, CAVE_LINES, WAIT_CHOICES, enterCave } from './cave';
+import { POST_CHOICES, TIDE_PARTS, isWalkFind, lowWater, postLines, readPost, readSlate, tideMark } from './keeper';
 import { HOLES, ROCK, SEAL, WHISTLE, WHISTLE_LINES, answered as sealAnswered, blowWhistle, hasWhistle, sealDrawn, sealStart, sealStep, whistleLines, type SealState } from './follower';
 import type { Seal } from './Seal';
 import { buildPlaceholder } from './placeholders';
@@ -115,6 +116,7 @@ type Target =
   | { kind: 'slate'; prompt: string; distance: number }
   | { kind: 'post'; prompt: string; distance: number }
   | { kind: 'rock'; prompt: string; distance: number }
+  | { kind: 'cave'; prompt: string; distance: number }
   | { kind: 'board'; prompt: string; distance: number }
   | { kind: 'mooring'; mooring: Mooring; prompt: string; distance: number }
   | { kind: 'stepOff'; prompt: string; distance: number };
@@ -166,8 +168,9 @@ export class Game {
   private sealCalled = false;
   /** the tune that gave her answer was played in this page load: her page opens the first time she lands after it */
   private answerDue = false;
-  /** the depth of the sea for her: none on land, in the pool and the river, or where a deck or a rock stands */
-  private sealDepth = (x: number, z: number) => (this.d.hf.waterLevel(x, z) !== 0 || this.d.colliders.surfaceAt(x, z, 1e9) ? 0 : -this.d.hf.height(x, z));
+  /** the depth of the sea for her: none on land, in the pool and the river, where a deck or a rock stands, or by the sea cave */
+  private sealDepth = (x: number, z: number) =>
+    this.d.hf.waterLevel(x, z) !== 0 || this.d.colliders.surfaceAt(x, z, 1e9) || Math.hypot(x - CAVE.at[0], z - CAVE.at[1]) < CAVE.keepOff ? 0 : -this.d.hf.height(x, z);
   private groundAt = (x: number, z: number) => this.d.hf.height(x, z);
   private fwd = new THREE.Vector3();
   private ringMat: THREE.MeshBasicNodeMaterial;
@@ -286,8 +289,8 @@ export class Game {
     }
 
     const active = shown && !this.journal.open;
-    // on the raft the grab control steps off, and nothing else
-    const target: Target | null = !active ? null : this.sailing ? { kind: 'stepOff', prompt: 'Step off the raft', distance: 0 } : this.target(near, nearD, step, stepAt);
+    // on the raft the grab control steps off, or at the mouth of the sea cave goes in, and nothing else
+    const target: Target | null = !active ? null : this.sailing ? this.riderTarget() : this.target(near, nearD, step, stepAt);
     // the grab control's prompt comes first; the look control is named only when nothing is in reach and it would work
     if (target) this.journal.setPrompt(target.prompt, this.touch());
     else if (looking || (active && this.save.equipped === 'spyglass' && this.d.rig.canScope)) this.journal.setPrompt(looking ? 'Put the spyglass down' : 'Look through the spyglass', this.touch(), 'look');
@@ -370,6 +373,12 @@ export class Game {
     return best;
   }
 
+  /** what the grab control does for a rider: within reach of the sea cave's mouth it goes in; anywhere else it steps off */
+  private riderTarget(): Target {
+    const distance = Math.hypot(this.raft.x - CAVE.at[0], this.raft.z - CAVE.at[1]);
+    return distance <= CAVE.reach ? { kind: 'cave', prompt: 'Go into the sea cave', distance } : { kind: 'stepOff', prompt: 'Step off the raft', distance: 0 };
+  }
+
   private use(target: Target, facing: number) {
     if (target.kind === 'item') this.collect(target.pickup);
     else if (target.kind === 'rest') this.rest();
@@ -377,6 +386,7 @@ export class Game {
     else if (target.kind === 'slate') this.readSlate();
     else if (target.kind === 'post') this.readPost();
     else if (target.kind === 'rock') this.blow();
+    else if (target.kind === 'cave') this.enter();
     else if (target.kind === 'board') this.board();
     else if (target.kind === 'stepOff') this.stepOff();
     else if (target.kind === 'mooring') this.callRaft(target.mooring);
@@ -435,6 +445,8 @@ export class Game {
       tidePost: at(this.landmarks.points.get('tidePost')!),
       pointer: { y: this.landmarks.pointerHeight, mark: tideMark(this.save.seed, this.d.tod.hour) },
       hour: this.d.tod.hour,
+      /** the sea cave: its mouth, the height of the water in it, whether it is low water now, and what the grab control would do */
+      cave: { at: at(this.landmarks.points.get('seaCave')!), water: this.landmarks.caveWaterHeight, low: lowWater(this.save.seed, this.d.tod.hour), prompt: this.sailing ? this.riderTarget().prompt : '' },
       /** the follower's thread: the flat rock, the whistle notes sounded so far, and the halves of the tune its page would show */
       whistle: { rock: at(this.landmarks.points.get('sealRock')!), notes: this.toots, lines: whistleLines(this.save) },
       /** the seal (null when her model could not be had): what she is doing, where, and the sea and the ground there */
@@ -1074,6 +1086,38 @@ export class Game {
     this.changed();
     const page = threadPage(this.save, outcome.gave[0]);
     if (page) this.openThreadPage(page);
+  }
+
+  /**
+   * Take the raft into the sea cave, or (`wait`) wait at its mouth for low water. At any other water the cave says
+   * why not; someone with the keeper's last note is asked whether to wait, and a wait moves the clock as the tide
+   * post's does. At low water the seal coat is found, once, and its page opens.
+   */
+  private enter(wait = false) {
+    const { tod, sky, scene } = this.d;
+    const outcome = enterCave(this.save, { riding: this.sailing, hour: tod.hour }, wait);
+    if (outcome.offerWait) {
+      this.journal.openLock({
+        kind: 'choice', title: 'The sea cave', choices: [0, 1], slots: 1, letters: false, answer: null, pictures: null, labels: WAIT_CHOICES,
+        sub: `${outcome.line} ${CAVE_LINES.ask}`,
+      }, ([picked]) => {
+        if (picked === 0) this.enter(true);
+      });
+      return;
+    }
+    if (outcome.hour !== null) {
+      tod.setHour(outcome.hour);
+      sky.update(0, scene, true);
+      this.landmarks.setTide(tideMark(this.save.seed, tod.hour));
+    }
+    if (!outcome.ok) {
+      this.journal.tell(outcome.line);
+      return;
+    }
+    this.save = outcome.save;
+    this.fanfare();
+    this.changed();
+    this.read(outcome.gave[0]);
   }
 
   // ---- the follower's thread

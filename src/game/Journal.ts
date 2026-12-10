@@ -45,10 +45,11 @@ export interface MarkView {
  * be copied (Easy). Marks: `pictures` gives each choice its picture and, on Easy, the place it stands for. The ship's
  * bell: each choice is a number of bells to ring, and `lines` are what the crew's things say, shown above the slots.
  * The tide post: one choice, a part of the day to wait for, each button showing its word from `labels`. The bone
- * whistle: each choice is a hole to play, and `lines` are the halves of the tune that are known.
+ * whistle: each choice is a hole to play, and `lines` are the halves of the tune that are known. A choice: one tap
+ * on one of a few buttons, each showing its words from `labels` (the wait at the sea cave, the seal coat).
  */
 export interface LockView {
-  kind: 'signs' | 'marks' | 'bell' | 'tide' | 'whistle';
+  kind: 'signs' | 'marks' | 'bell' | 'tide' | 'whistle' | 'choice';
   title: string;
   sub: string;
   choices: number[];
@@ -143,6 +144,10 @@ const CSS = `
   #hunt .page[data-lock="tide"] .choices b { display: block; font-size: 17px; }
   #hunt .page.lock[data-lock="tide"] .choices { max-width: 230px; }
   #hunt .page.lock[data-lock="tide"] .slots, #hunt .page.lock[data-lock="tide"] .row .soft { display: none; }
+  #hunt .page[data-lock="choice"] .choices button { min-width: 150px; min-height: 56px; }
+  #hunt .page[data-lock="choice"] .choices b { display: block; font-size: 17px; }
+  #hunt .page.lock[data-lock="choice"] .choices { max-width: 330px; }
+  #hunt .page.lock[data-lock="choice"] .slots, #hunt .page.lock[data-lock="choice"] .row .soft { display: none; }
   #hunt .questions .question { padding: 10px 0; border-top: 1px solid rgba(42, 28, 16, 0.14); }
   #hunt .questions h3 { margin: 0 0 4px; font-size: 17px; }
   #hunt .questions h3 span { margin-left: 8px; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #d6402f; }
@@ -683,7 +688,8 @@ export class Journal {
     this.openOn('lock');
     this.page.dataset.lock = lock.kind;
     const code: number[] = [];
-    const face = (choice: number) => (lock.kind === 'tide' ? el('b', lock.labels?.[choice] ?? '') : lock.kind === 'bell' || lock.kind === 'whistle' ? el('b', String(choice)) : lock.pictures ? markPicture(lock.pictures[choice].picture) : signDrawing(choice));
+    const worded = lock.kind === 'tide' || lock.kind === 'choice';
+    const face = (choice: number) => (worded ? el('b', lock.labels?.[choice] ?? '') : lock.kind === 'bell' || lock.kind === 'whistle' ? el('b', String(choice)) : lock.pictures ? markPicture(lock.pictures[choice].picture) : signDrawing(choice));
     const slots = el('div', '', 'slots');
     const choices = el('div', '', 'choices');
     const fill = () => {
@@ -698,7 +704,7 @@ export class Journal {
       const button = el('button');
       button.dataset.lock = String(choice);
       button.append(face(choice));
-      const label = lock.kind === 'tide' ? null : lock.kind === 'whistle' ? (choice === lock.choices[0] ? 'low' : choice === lock.choices[lock.choices.length - 1] ? 'high' : null) : lock.kind === 'bell' ? (choice === 1 ? 'bell' : 'bells') : lock.pictures ? lock.pictures[choice].label : lock.letters ? String.fromCharCode(65 + choice) : null;
+      const label = worded ? null : lock.kind === 'whistle' ? (choice === lock.choices[0] ? 'low' : choice === lock.choices[lock.choices.length - 1] ? 'high' : null) : lock.kind === 'bell' ? (choice === 1 ? 'bell' : 'bells') : lock.pictures ? lock.pictures[choice].label : lock.letters ? String.fromCharCode(65 + choice) : null;
       if (label) button.append(label);
       button.addEventListener('click', () => {
         code.push(choice);

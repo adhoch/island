@@ -3772,6 +3772,32 @@ async function checkCave() {
       if (prompt.includes('cave')) problems.push(`${stood.state} ${along} m from the mouth the prompt is "${prompt}"`);
     }
     if (!afoot.includes('swim') || afoot.every((state) => state === 'swim')) problems.push(`at the mouth the player was ${afoot.join(' and ')}, not once on foot and once swimming`);
+    // nobody walks into the cave: from the mouth and from the cliff foot on either side, three seconds of running at
+    // the middle of the dark inside never put the player within its walls
+    let deepest = Infinity;
+    if (SEED === DAY_SEED) {
+      const inside = cave.CAVE_BLOCKS.find((block) => block.part === 'inside')!;
+      const [tx, tz] = cave.cavePoint(inside.across, inside.along);
+      const sine = Math.sin(CAVE.out), cosine = Math.cos(CAVE.out);
+      for (const [across, along] of [[0, 0.3], [-5.5, -1.9], [5.5, -1.9], [-3.3, -3], [3.3, -3], [inside.across, inside.along]]) {
+        const [x, z] = cave.cavePoint(across, along);
+        await placeAt(x, z, Math.atan2(tx - x, -(tz - z)));
+        await ev(`api.act('run', 3, ${Math.atan2(tx - x, -(tz - z))})`);
+        for (let i = 0; i < 9; i++) {
+          await stepGame(10);
+          const p = await player();
+          const dx = p.pos[0] - CAVE.at[0], dz = p.pos[2] - CAVE.at[1];
+          const pAcross = dx * cosine - dz * sine - inside.across, pAlong = dx * sine + dz * cosine - inside.along;
+          // how far outside the block's footprint the player's middle is (negative: within it), below its top
+          const outside = Math.max(Math.abs(pAcross) - inside.width / 2, Math.abs(pAlong) - inside.depth / 2);
+          if (p.pos[1] < inside.top) deepest = Math.min(deepest, outside);
+        }
+        await ev("api.act('idle', 0.1)");
+        await stepGame(3);
+      }
+      // (the ground behind the arch stands as high as the block's top, so a walker there brushes its back edge)
+      if (!(deepest >= -0.1)) problems.push(`a walker got ${(-deepest).toFixed(2)} m inside the cave's dark block`);
+    }
     // riding: within reach the prompt is the cave's; 20 m off it is the raft's own
     const nearBy = await ride(7);
     const nearPrompt = await promptText();
@@ -3831,7 +3857,7 @@ async function checkCave() {
     if (line !== cave.CAVE_LINES.empty || (await savedText()) !== before) problems.push(`a second visit said "${line}"`);
 
     if (problems.length) for (const problem of problems) fail('S101', `(seed ${SEED}) ${problem}`);
-    else pass('S101', `(seed ${SEED}, low water at ${lowPart.id}) on foot and swimming at the mouth (${afoot.join(', ')}) there is no cave prompt; riding ${nearBy.toFixed(1)} m off (reach ${CAVE.reach} m) the prompt is "${nearPrompt}" and ${farBy.toFixed(1)} m off (20 m) it is "${farPrompt}"; at high water without the note the action says the line and keeps the save; with the note the page has 2 buttons, the smaller ${smallest.toFixed(0)} px on its short side (at least 44) inside 640 x 360, and "${cave.WAIT_CHOICES[0]}" moves the clock to ${lowPart.id} with the save unchanged; the water in the mouth stands at 4 heights (${heights.map((height, part) => `${keeper.TIDE_PARTS[part].id} ${height.toFixed(2)}`).join(', ')} m), lowest at low water; at low water the action gives the coat once and opens its page; the coat question shows answered`);
+    else pass('S101', `(seed ${SEED}, low water at ${lowPart.id}) on foot and swimming at the mouth (${afoot.join(', ')}) there is no cave prompt; riding ${nearBy.toFixed(1)} m off (reach ${CAVE.reach} m) the prompt is "${nearPrompt}" and ${farBy.toFixed(1)} m off (20 m) it is "${farPrompt}"; at high water without the note the action says the line and keeps the save; with the note the page has 2 buttons, the smaller ${smallest.toFixed(0)} px on its short side (at least 44) inside 640 x 360, and "${cave.WAIT_CHOICES[0]}" moves the clock to ${lowPart.id} with the save unchanged; the water in the mouth stands at 4 heights (${heights.map((height, part) => `${keeper.TIDE_PARTS[part].id} ${height.toFixed(2)}`).join(', ')} m), lowest at low water; at low water the action gives the coat once and opens its page; the coat question shows answered${Number.isFinite(deepest) ? `; run at from the mouth, both sides, behind both pillars and its own middle, a walker's middle is never more than ${Math.max(0, -deepest).toFixed(2)} m within the dark block's edge (allowed 0.10)` : ''}`);
   }
 
   // ---- S102: the choice
@@ -3939,6 +3965,7 @@ async function checkCave() {
     least = Math.min(least, Math.hypot(now.place.x - CAVE.at[0], now.place.z - CAVE.at[1]));
   });
   await page.screenshot({ path: `${out}/cave-rider-and-seal.png` });
+  if (!looks) s103.push('with the rider at the mouth she was never drawn in 60 s, so nothing was measured');
   if (least < 12) s103.push(`with the rider at the mouth she came ${least.toFixed(1)} m from it`);
   await ashore();
   // her model withheld: the first right tune reads her answer, the next asks about the coat

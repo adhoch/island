@@ -29,7 +29,7 @@ export const CAVE: { at: V2; out: number; reach: number; keepOff: number; gives:
 
 /**
  * The cave's solid pieces, in the mouth's own frame: `across` the mouth (to the left of someone looking out to sea
- * is negative), `along` the way out (negative is into the cliff), a width across, a depth along, and the heights of
+ * is positive), `along` the way out (negative is into the cliff), a width across, a depth along, and the heights of
  * the bottom and the top above the sea. Two pillars and a lintel make the arch; the dark inside is a solid block
  * just behind it, so the cave cannot be walked into. Landmarks.ts builds them and makes each a collider.
  */

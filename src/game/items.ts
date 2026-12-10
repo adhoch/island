@@ -380,6 +380,9 @@ export const MADE: Thing[] = [
   { id: 'tideTable', name: "Keeper's Tide Table", blurb: "The line of the tide table chalked on the keeper's slate.", kind: 'story', grip: HELD },
   { id: 'keeperNote', name: "Keeper's Last Note", blurb: "What the tin box on the tide post was keeping: the keeper's own words.", kind: 'story', grip: HELD },
   { id: 'sealAnswer', name: 'The Seal on the Sand', blurb: 'What came to the whistle, and what she wants.', kind: 'story', grip: HELD },
+  { id: 'sealCoat', name: 'Seal Coat', blurb: 'The coat of soft grey fur the captain took, found in the sea cave.', kind: 'story', grip: HELD },
+  { id: 'coatKept', name: 'The Coat Kept', blurb: 'You chose to keep the seal coat for now.', kind: 'story', grip: HELD },
+  { id: 'coatGiven', name: 'The Coat Given Back', blurb: 'You gave the seal coat back, and the seal went home.', kind: 'story', grip: HELD },
 ];
 
 export const RECIPES: Recipe[] = [

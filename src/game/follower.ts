@@ -24,6 +24,8 @@ export const ROCK: { at: V2; gives: string[] } = { at: [-771, 176], gives: ['sea
 
 /** the letters that each hold half of the tune (things of MADE, given by the ship's bell and the tide post) */
 const TUNE_HOLDERS = ['confession', 'keeperNote'];
+/** the marker that the seal coat was given back (a thing of MADE, given by the choice in cave.ts) */
+const COAT_GIVEN = 'coatGiven';
 const HOLDER_NAMES = ["the captain's confession", "the keeper's last note"];
 
 export function isFollowerThing(id: string) {
@@ -121,6 +123,8 @@ export const WHISTLE_LINES = {
   comes: 'The whistle sings out over the water. Something is swimming in.',
   /** the right tune again while she is on the sand */
   here: 'The whistle sings out over the water. She is listening.',
+  /** the right tune after the seal coat has been given back */
+  home: 'The whistle sings out over the water. She has her coat and has gone home. The tune is only a tune now.',
 };
 
 /** what a tune played with part of it unknown is told: which letter still holds the rest */
@@ -153,6 +157,7 @@ export function blowWhistle(save: SaveData, notes?: number[]): WhistleOutcome {
   if (known.includes(false)) return refused(needTuneLine(known));
   const answer = tune(save.seed);
   if (notes.length !== answer.length || answer.some((value, i) => value !== notes[i])) return refused(`${WHISTLE_LINES.quiet} ${WHISTLE_LINES.wrong}`);
+  if (save.made.includes(COAT_GIVEN)) return refused(WHISTLE_LINES.home);
   if (answered(save)) return { save, ok: true, choose: false, line: WHISTLE_LINES.comes, gave: [] };
   return { save: { ...save, made: [...save.made, ...ROCK.gives] }, ok: true, choose: false, line: WHISTLE_LINES.comes, gave: [...ROCK.gives] };
 }
@@ -192,6 +197,8 @@ export const SEAL = {
   landWithin: 45,
   leaveAt: 30,
   stayMost: 50,
+  /** gone home, she is never seen farther than this from `home` */
+  homeWater: 45,
   /** her own water before she has answered, and where she comes ashore: both off the west beach */
   home: [-806, 178] as V2,
   landing: [-768, 178] as V2,
@@ -246,6 +253,10 @@ export interface SealInput {
   called: boolean;
   /** the depth of the sea at a place, in metres; 0 or less on land, and where the water is a pool or a river */
   depth(x: number, z: number): number;
+  /** she has her coat and has gone home: she keeps to her own water as before her answer, and no tune brings her */
+  gone?: boolean;
+  /** it is night: a seal who has gone home is under the water until day */
+  night?: boolean;
 }
 
 export function sealStart(seed: number): SealState {
@@ -340,8 +351,12 @@ function enter(state: SealState, mode: SealMode) {
  * Step her through `dt` seconds. Returns a new state; the one given is not changed. She changes place only by
  * swimming or walking at her own speed, or by coming up from a dive somewhere else.
  */
-export function sealStep(before: SealState, input: SealInput, dt: number): SealState {
+export function sealStep(before: SealState, given: SealInput, dt: number): SealState {
+  // gone home, she is as she was before her answer, and deaf to the tune
+  const gone = !!given.gone;
+  const input: SealInput = gone ? { ...given, answered: false, called: false } : given;
   const state: SealState = { ...before, to: before.to ? [...before.to] : null };
+  if (gone) state.called = false;
   state.time += dt;
   state.think -= dt;
   state.spell -= dt;
@@ -356,8 +371,14 @@ export function sealStep(before: SealState, input: SealInput, dt: number): SealS
     else if (state.mode === 'swimOut') enter(state, 'swimIn');
   }
 
+  if (gone && landing) {
+    // she leaves the beach at once, from wherever on it she is
+    if (state.mode === 'ashore' || state.mode === 'walkUp') enter(state, 'walkDown');
+    else if (state.mode === 'swimIn') enter(state, 'swimOut');
+  }
+
   if (state.mode === 'hidden') {
-    if (state.time < 1.2) return state;
+    if (state.time < 1.2 || (gone && input.night)) return state;
     if (state.called) {
       const from = offLanding(input);
       if (from) {
@@ -382,7 +403,8 @@ export function sealStep(before: SealState, input: SealInput, dt: number): SealS
 
   // in the water: a player too near, a call, or a player gone far away all send her under
   const keep = input.answered ? SEAL.near : SEAL.shy;
-  if (state.mode !== 'dive' && (playerGap < keep || playerGap > SEAL.far || (state.called && state.mode !== 'surface') || !deep(input, state.x, state.z))) {
+  const strayed = gone && (!!input.night || apart(state.x, state.z, SEAL.home[0], SEAL.home[1]) > SEAL.homeWater);
+  if (state.mode !== 'dive' && (strayed || playerGap < keep || playerGap > SEAL.far || (state.called && state.mode !== 'surface') || !deep(input, state.x, state.z))) {
     enter(state, 'dive');
     return state;
   }
@@ -519,7 +541,7 @@ function sealLanding(state: SealState, input: SealInput, dt: number, playerGap: 
       if (arrived || input.depth(state.x, state.z) >= SEAL.floatDepth + 0.3) {
         state.called = false;
         state.to = [state.x, state.z];
-        enter(state, 'rest');
+        enter(state, input.gone ? 'dive' : 'rest');
         state.spell = 2 + chance(state) * 3;
         state.think = 2;
       }

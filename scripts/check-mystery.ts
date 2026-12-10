@@ -19,7 +19,10 @@ import {
   chestCode, decode, distance, encode, entrySigns, entryText, headingToBearing, lockAnswer, lockChoices, pictureClue, pointBearing, pointName, type V2,
 } from '../src/game/story';
 import { ISLETS, LIGHTHOUSE } from '../src/world/layout';
-import { CAVE } from '../src/game/cave';
+import {
+  CAVE, CAVE_LINES, CHOICE, CHOICE_LINES, COAT_CHOICES, COAT_PAGE, COAT_QUESTION, COAT_SWIM, LAST_PAGE, WAIT_CHOICES, cavePage, choiceOffered, chooseCoat, coatFound, coatGiven, enterCave, holdsCoat, isCaveThing,
+  isCoatMarker, swimFactor, wearsCoat,
+} from '../src/game/cave';
 import { loadHeightfield } from './lib/heightfield-node';
 import { holdable } from '../src/game/items';
 import { REST_UNTIL } from '../src/game/story';
@@ -133,7 +136,7 @@ criterion('S2', (problems) => {
 
 // ---- S3: every thing obtainable, every recipe makeable, a wrong pair changes nothing, places clear of hide spots
 criterion('S3', (problems) => {
-  const given = new Set([...STEPS.flatMap((step) => step.gives), ...CHEST.gives, ...BELL.gives, ...SLATE.gives, ...POST.gives, ...ROCK.gives]);
+  const given = new Set([...STEPS.flatMap((step) => step.gives), ...CHEST.gives, ...BELL.gives, ...SLATE.gives, ...POST.gives, ...ROCK.gives, ...CAVE.gives, ...CHOICE.gives]);
   const outputs = new Set(RECIPES.map((recipe) => recipe.output));
   const hidden = new Set(ITEMS.map((item) => item.id));
   for (const made of MADE) if (!given.has(made.id) && !outputs.has(made.id)) problems.push(`${made.id} is neither given by a step nor made by a recipe`);
@@ -1463,7 +1466,7 @@ criterion('S37', (problems) => {
     const item = ITEMS[ITEMS.length - 1];
     if (ITEMS.length !== 25 || item.id !== WHISTLE || kindOf(item) !== 'story' || holdable(item) || item.spots.length !== 3) problems.push('the whistle is not the last of 25 hidden things, a story thing with three spots');
     if (RECIPES.some((recipe) => recipe.inputs.includes(WHISTLE) || recipe.output === WHISTLE || recipe.inputs.includes('sealAnswer'))) problems.push('a follower thing is in a recipe');
-    const answerThing = MADE[MADE.length - 1];
+    const answerThing = MADE[MADE.length - 1 - CAVE.gives.length - CHOICE.gives.length];
     if (answerThing.id !== 'sealAnswer' || kindOf(answerThing) !== 'story' || !isFollowerThing('sealAnswer') || !isFollowerThing(WHISTLE) || !isThreadThing(WHISTLE) || !isThreadThing('sealAnswer') || isFollowerThing('confession')) problems.push('sealAnswer is not the last made thing, or the follower things are not thread things');
     const baselinePath = join(ROOT, 'scripts/baselines/spots-24.json');
     if (!existsSync(baselinePath)) {
@@ -1738,6 +1741,199 @@ criterion('S37', (problems) => {
     const nearest = used.map((place) => ({ id: place.id, gap: Math.hypot(place.at[0] - x, place.at[1] - z) })).sort((a, b) => a.gap - b.gap)[0];
     if (nearest.gap < CLEAR) problems.push(`${nearest.id} is ${nearest.gap.toFixed(0)} m from the mouth`);
     return `the mouth at ${x},${z}: the cliff behind rises ${cliff.toFixed(1)} m within 12 m (needs ${CLIFF}); the sea 3 to 12 m in front is ${shallowest.toFixed(1)} m deep at its shallowest (needs ${DEEP}); of ${used.length} moorings, landmarks and hide spots the nearest is ${nearest.id}, ${nearest.gap.toFixed(0)} m off (needs ${CLEAR})`;
+  });
+
+  const withMade = (save: SaveData, ...ids: string[]): SaveData => ({ ...save, made: [...save.made, ...ids] });
+  const sameBut = (before: SaveData, after: SaveData, added: string[]) => {
+    const rest = (save: SaveData) => JSON.stringify({ ...save, made: null });
+    return after !== before && rest(before) === rest(after) && after.made.join() === [...before.made, ...added].join();
+  };
+  const [KEPT, GIVEN] = CHOICE.gives;
+  const COAT = CAVE.gives[0];
+
+  // ---- S95: the cave's rules
+  criterion('S95', (problems) => {
+    const SEEDS = 200;
+    let waits = 0, finds = 0;
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      for (const difficulty of ['easy', 'hard'] as Difficulty[]) {
+        const base: SaveData = { ...freshSave(), seed, difficulty };
+        const noted = withMade(base, ...POST.gives);
+        const lowParts = TIDE_PARTS.filter((part) => lowWater(seed, part.wait));
+        if (lowParts.length !== 1 || tideMarks(seed).filter((mark) => mark === 1).length !== 1) problems.push(`seed ${seed}: ${lowParts.length} parts of the day are low water`);
+        const low = lowParts[0];
+        const onFoot = enterCave(base, { riding: false, hour: low.wait });
+        if (onFoot.save !== base || onFoot.ok || !onFoot.line || onFoot.offerWait) problems.push(`seed ${seed}: someone not riding got in`);
+        for (const part of TIDE_PARTS.filter((entry) => entry !== low)) {
+          const shut = enterCave(base, { riding: true, hour: part.wait });
+          if (shut.save !== base || shut.ok || !shut.line || shut.offerWait || shut.hour !== null) problems.push(`seed ${seed}, ${part.id}: high water without the note did not keep the save and say why`);
+          const offered = enterCave(noted, { riding: true, hour: part.wait });
+          if (offered.save !== noted || offered.ok || !offered.offerWait || offered.hour !== null) problems.push(`seed ${seed}, ${part.id}: the note did not bring the offer of a wait`);
+          const waited = enterCave(noted, { riding: true, hour: part.wait }, true);
+          if (waited.save !== noted || waited.ok || waited.hour === null || !lowWater(seed, waited.hour) || waited.hour !== low.wait) problems.push(`seed ${seed}, ${part.id}: the wait went to hour ${waited.hour}`);
+          else waits++;
+        }
+        const found = enterCave(base, { riding: true, hour: low.wait });
+        if (!found.ok || found.gave.join() !== COAT || !sameBut(base, found.save, [COAT])) problems.push(`seed ${seed}: low water did not give the coat and nothing else`);
+        else finds++;
+        const again = enterCave(found.save, { riding: true, hour: low.wait });
+        if (again.save !== found.save || again.ok || again.gave.length) problems.push(`seed ${seed}: the cave gave the coat again`);
+        const handMade = withMade(base, GIVEN);
+        if (enterCave(handMade, { riding: true, hour: low.wait }).save !== handMade) problems.push(`seed ${seed}: a save with the coat given and no coat got the coat again`);
+      }
+    }
+    return `${SEEDS} seeds x 2 difficulties: exactly 1 part of the day is low water for each; not riding, and riding at each of the 3 other marks without the keeper's note, keep the save and say why with no wait offered; with the note a wait is offered and goes to low water (${waits} waits); riding at low water adds ${COAT} and nothing else (${finds} times), and again keeps the save; a hand-made save with ${GIVEN} and no coat keeps its save`;
+  });
+
+  // ---- S96: the choice's rules, and the data
+  criterion('S96', (problems) => {
+    const base: SaveData = { ...freshSave(), seed: 3, difficulty: 'easy' };
+    const coat = withMade(base, 'sealAnswer', COAT);
+    if (choiceOffered(base, true) || choiceOffered(coat, false) || !choiceOffered(coat, true)) problems.push('the choice is not offered only with the coat held as she lands');
+    if (!choiceOffered(withMade(base, COAT), true)) problems.push('a hand-made save with the coat and no answer is not offered the choice');
+    const none = chooseCoat(base, 'give');
+    if (none.save !== base || none.given || !none.line) problems.push('giving with no coat changed the save');
+    const kept = chooseCoat(coat, 'keep');
+    if (kept.given || kept.gave.join() !== KEPT || !sameBut(coat, kept.save, [KEPT]) || !kept.line) problems.push('keeping did not add its marker and nothing else');
+    const keptAgain = chooseCoat(kept.save, 'keep');
+    if (keptAgain.save !== kept.save || keptAgain.gave.length || !keptAgain.line) problems.push('keeping again changed the save');
+    if (!choiceOffered(kept.save, true)) problems.push('after keeping, the choice is not offered again');
+    for (const [label, from] of [['straight away', coat], ['after keeping', kept.save]] as const) {
+      const given = chooseCoat(from, 'give');
+      if (!given.given || given.gave.join() !== GIVEN || !sameBut(from, given.save, [GIVEN])) problems.push(`giving ${label} did not add its marker and nothing else`);
+      if (choiceOffered(given.save, true) || holdsCoat(given.save) || wearsCoat(given.save) || !coatGiven(given.save) || !coatFound(given.save)) problems.push(`giving ${label}: the coat is still held or the choice still offered`);
+      if (chooseCoat(given.save, 'give').save !== given.save || chooseCoat(given.save, 'keep').save !== given.save) problems.push(`giving ${label}: a second choice changed the save`);
+      // the rock after she has gone home: the right tune keeps the save and says so
+      const piper: SaveData = { ...collectItem(given.save, WHISTLE).save, made: [...given.save.made, 'confession', 'keeperNote'] };
+      const blown = blowWhistle(piper, tune(piper.seed));
+      if (blown.save !== piper || blown.ok || blown.gave.length || blown.line !== WHISTLE_LINES.home) problems.push(`giving ${label}: the tune afterwards said "${blown.line}"`);
+    }
+    for (const id of [COAT, KEPT, GIVEN]) {
+      if (!isCaveThing(id) || !isThreadThing(id)) problems.push(`${id} is not a thread thing`);
+      if (!MADE.some((made) => made.id === id && kindOf(made) === 'story')) problems.push(`${id} is not a made story thing`);
+    }
+    if (isCoatMarker(COAT) || !isCoatMarker(KEPT) || !isCoatMarker(GIVEN)) problems.push('the markers are not the two choice things');
+    if (MADE.slice(-3).map((made) => made.id).join() !== [COAT, KEPT, GIVEN].join()) problems.push(`the last made things are ${MADE.slice(-3).map((made) => made.id)}`);
+    if (COAT_CHOICES.length !== 2 || WAIT_CHOICES.length !== 2) problems.push('a page has other than two buttons');
+    const keys = Object.keys(freshSave()).length;
+    if (keys !== 10) problems.push(`the save has ${keys} keys`);
+    if (ITEMS.length !== 25) problems.push(`${ITEMS.length} hidden things`);
+    return `the choice is offered only with the coat held as she lands (also to a hand-made save with the coat and no answer); keep adds ${KEPT} once and nothing else, and again keeps the save; give adds ${GIVEN} once and nothing else, straight away or after keeping; after it no choice is offered and the right tune keeps the save and says she has gone home; the 3 new made things are thread things, 2 of them markers; the save has ${keys} keys; ${ITEMS.length} hidden things`;
+  });
+
+  // ---- S97: the coat's question, its page, and the words
+  criterion('S97', (problems) => {
+    const base: SaveData = { ...freshSave(), seed: 5, difficulty: 'easy' };
+    const coatOf = (save: SaveData) => questionsView(save).find((question) => question.id === 'coat');
+    const letter = coatOf(withMade(base, 'confession'));
+    if (!letter || letter.answered || !letter.untold || letter.known.includes(COAT_QUESTION.caveFact)) problems.push('with the confession alone the coat question is not open, untold and without the cave');
+    const seal = coatOf(withMade(base, 'confession', 'sealAnswer'));
+    if (!seal || seal.answered || !seal.known.includes(COAT_QUESTION.caveFact) || seal.reads.length) problems.push("after the seal's answer the coat question does not show the cave, or is answered");
+    const held = withMade(base, 'confession', 'sealAnswer', COAT);
+    const found = coatOf(held);
+    if (!found || !found.answered || found.untold || found.answer !== COAT_QUESTION.answer) problems.push('with the coat the question is not answered, or is still marked untold');
+    if (found && (found.reads.length !== 1 || found.reads[0].id !== COAT || found.reads[0].label !== COAT_PAGE.title)) problems.push(`the coat question's Read entries are ${found.reads.map((read) => read.id)}`);
+    const page = threadPage(held, COAT);
+    if (!page || page.title !== COAT_PAGE.title || page.text !== COAT_PAGE.text || cavePage(held, COAT) !== COAT_PAGE) problems.push("the coat's page read again is not the page the cave opened");
+    if (threadPage(base, COAT) !== null) problems.push('the coat has a page before it is found');
+    const marked = withMade(held, KEPT, GIVEN);
+    for (const id of CHOICE.gives) if (threadPage(marked, id) !== null || coatOf(marked)?.reads.some((read) => read.id === id)) problems.push(`${id} has a page or a Read entry`);
+    const given = coatOf(marked);
+    if (!given?.answered || given.answer !== COAT_QUESTION.answerGiven || given.answer === found?.answer) problems.push('the answer does not change when the coat is given back');
+    if (!coatOf(withMade(base, COAT))?.answered) problems.push('the coat found before any letter does not show its question answered');
+    // the words: none empty, none frightening, and the questions page holds no number
+    const FRIGHTENING = ['dead', 'died', 'die', 'death', 'drown', 'drowned', 'blood', 'kill', 'killed', 'ghost', 'corpse', 'grave', 'murder', 'scream', 'monster', 'bones', 'skeleton'];
+    const NUMBER_WORDS = /\d|\b(one|two|three|four|first|second|third|fourth|once|twice)\b/i;
+    const waited = enterCave(withMade(base, ...POST.gives), { riding: true, hour: TIDE_PARTS.find((part) => !lowWater(base.seed, part.wait))!.wait }, true).line;
+    const asked = Object.values(COAT_QUESTION);
+    const texts = [
+      ...Object.values(CAVE_LINES), ...Object.values(CHOICE_LINES), ...WAIT_CHOICES, ...COAT_CHOICES, COAT_PAGE.heading, COAT_PAGE.title, COAT_PAGE.text, LAST_PAGE.heading, LAST_PAGE.title, LAST_PAGE.text,
+      WHISTLE_LINES.home, waited, ...asked, ...MADE.slice(-3).flatMap((made) => [made.name, made.blurb]),
+    ];
+    if (texts.some((text) => !text)) problems.push('a cave text is empty');
+    for (const text of texts) if (FRIGHTENING.some((word) => new RegExp(`\\b${word}\\b`, 'i').test(text))) problems.push(`a frightening word in: ${text}`);
+    for (const text of asked) if (NUMBER_WORDS.test(text)) problems.push(`a number in the questions page's text: ${text}`);
+    if (texts.some((text) => /cloak|\bskin\b/i.test(text))) problems.push('the coat is called something other than a seal coat');
+    return `the coat question shows the cave only after the seal's answer; the coat answers it and it is then not marked untold, with 1 Read entry whose page is the page the cave opened; the 2 markers have no page and no Read entry; the answer changes when the coat is given back; ${texts.length} texts, none empty, none with a frightening word; the questions page's ${asked.length} new texts hold no number`;
+  });
+
+  // ---- S98: the seal who has gone home, on a test sea
+  criterion('S98', (problems) => {
+    const SEEDS = 50, MINUTES = 10, DT = 1 / 30;
+    // S86's island without its lagoon and pool: round, the west shore the game's west beach, a headland in the north
+    const CENTRE: V2 = [SEAL.landing[0] + 400, SEAL.landing[1]], SLOPE = 0.11, SHELF = 5;
+    const LAND: { at: V2; radius: number }[] = [{ at: CENTRE, radius: 400 }, { at: [CENTRE[0], CENTRE[1] - 460], radius: 80 }];
+    const depth = (x: number, z: number) => Math.min(30, ...LAND.map((land) => (Math.hypot(x - land.at[0], z - land.at[1]) - land.radius - SHELF) * SLOPE));
+    const BEACH: V2 = [ROCK.at[0] + 2, ROCK.at[1]];
+    const SHORES: V2[] = [[CENTRE[0] + 402, CENTRE[1]], [CENTRE[0], CENTRE[1] - 542], [CENTRE[0] + 30, CENTRE[1] + 402], BEACH];
+    const fromHome = (state: SealState) => Math.hypot(state.x - SEAL.home[0], state.z - SEAL.home[1]);
+    const LEAVING = ['walkDown', 'swimOut'];
+    let farthest = 0, fastest = 0, shallowest = Infinity, dayFrames = 0, drawnByDay = 0, turnedBack = 0, cases = 0;
+    for (let seed = 1; seed <= SEEDS; seed++) {
+      // the coat is given at a different moment for each seed: ashore, walking up, swimming in, or afloat far away
+      const giveIn = (['ashore', 'walkUp', 'swimIn', 'watch'] as const)[seed % 4];
+      let state = sealStart(seed);
+      let player = BEACH, gone = false, called = true, leftBeach = false, landingsAtGift = 0, nightSince = -1;
+      let a = seed * 104729;
+      const rand = () => (a = (a * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff;
+      const total = Math.round((MINUTES * 60) / DT);
+      for (let frame = 0; frame < total; frame++) {
+        const t = frame * DT;
+        if (!gone && giveIn === 'watch' && state.landings > 0 && !LANDING_MODES.includes(state.mode)) player = SHORES[0];
+        if (!gone && state.mode === giveIn && (giveIn !== 'watch' || Math.hypot(state.x - player[0], state.z - player[1]) < 150)) {
+          gone = true;
+          landingsAtGift = state.landings;
+          cases++;
+        }
+        // after the gift: the player jumps between shores every 40 s, calls her every 25 s, and nights fall
+        const night = gone && Math.floor(t / 90) % 3 === 2;
+        if (gone && frame % Math.round(40 / DT) === 0) player = SHORES[Math.floor(rand() * SHORES.length)];
+        if (gone && frame % Math.round(25 / DT) === 0) called = true;
+        nightSince = night ? (nightSince < 0 ? t : nightSince) : -1;
+        const before = state;
+        state = sealStep(state, { player, answered: true, called, depth, gone, night }, DT);
+        called = false;
+        if (!gone) continue;
+        const moved = Math.hypot(state.x - before.x, state.z - before.z);
+        if (before.mode !== 'hidden') {
+          fastest = Math.max(fastest, moved / DT);
+          if (moved > SEAL.swim * DT + 1e-6) problems.push(`seed ${seed}, ${t.toFixed(1)} s: she moved ${moved.toFixed(2)} m in a frame while ${before.mode}`);
+          if (state.mode === 'hidden' && before.mode !== 'dive') problems.push(`seed ${seed}, ${t.toFixed(1)} s: she went from ${before.mode} without a dive`);
+        }
+        if (state.landings !== landingsAtGift) problems.push(`seed ${seed}, ${t.toFixed(1)} s: she landed after the coat was given`);
+        const landing = LANDING_MODES.includes(state.mode);
+        if (landing && !LEAVING.includes(state.mode)) problems.push(`seed ${seed}, ${t.toFixed(1)} s: she is ${state.mode} after the coat was given`);
+        if (landing && leftBeach) problems.push(`seed ${seed}, ${t.toFixed(1)} s: she came back to the beach (${state.mode})`);
+        if (!landing) leftBeach = true;
+        if (!landing && before.mode !== state.mode && LANDING_MODES.includes(before.mode) && giveIn !== 'ashore') turnedBack++;
+        if (!sealDrawn(state)) continue;
+        if (!landing) {
+          const here = depth(state.x, state.z);
+          shallowest = Math.min(shallowest, here);
+          if (here < SEAL.floatDepth) problems.push(`seed ${seed}, ${t.toFixed(1)} s: ${state.mode} in ${here.toFixed(2)} m of sea`);
+          if (state.mode !== 'dive') farthest = Math.max(farthest, fromHome(state));
+        }
+        if (fromHome(state) > SEAL.homeWater && !landing && state.mode !== 'dive') problems.push(`seed ${seed}, ${t.toFixed(1)} s: ${state.mode} ${fromHome(state).toFixed(0)} m from her home water`);
+        if (night && t - nightSince > 5) problems.push(`seed ${seed}, ${t.toFixed(1)} s: drawn ${(t - nightSince).toFixed(1)} s into the night`);
+        if (!night) drawnByDay++;
+      }
+      if (!gone) problems.push(`seed ${seed}: she was never ${giveIn}, so the coat was never given`);
+      dayFrames += total;
+    }
+    if (!drawnByDay) problems.push('she was never drawn by day after the coat was given');
+    return `${SEEDS} seeds x ${MINUTES} simulated minutes at ${Math.round(1 / DT)} steps a second, the coat given while she was ashore, walking up, swimming in or afloat far off (${cases} cases), then the player jumping between 4 shores with a call every 25 s: her landing count never rises and she never returns to the beach; outside the beach and a dive she is never drawn farther than ${farthest.toFixed(1)} m from her home water (limit ${SEAL.homeWater} m); she is never drawn more than 5 s into a night; her fastest move is ${fastest.toFixed(2)} m/s (her speed ${SEAL.swim}) and the shallowest sea under her ${shallowest.toFixed(2)} m (needs ${SEAL.floatDepth}); drawn on ${drawnByDay} day frames`;
+  });
+
+  // ---- S99: the swimmer's speed
+  criterion('S99', (problems) => {
+    const base: SaveData = { ...freshSave(), seed: 1, difficulty: 'easy' };
+    const cases: [string, SaveData, number][] = [
+      ['no coat', base, 1], ['the coat found', withMade(base, COAT), 1], ['the coat kept', withMade(base, COAT, KEPT), COAT_SWIM],
+      ['kept, then given', withMade(base, COAT, KEPT, GIVEN), 1], ['given straight away', withMade(base, COAT, GIVEN), 1], ['a hand-made save with the keeping marker and no coat', withMade(base, KEPT), 1],
+    ];
+    for (const [label, save, factor] of cases) if (swimFactor(save) !== factor) problems.push(`${label}: the factor is ${swimFactor(save)}, not ${factor}`);
+    if (COAT_SWIM !== 1.6) problems.push(`the coat's factor is ${COAT_SWIM}`);
+    return `the swim factor is ${COAT_SWIM} with the coat kept and not given, and exactly 1 in the ${cases.length - 1} other cases (no coat; the coat found; kept then given; given straight away; the keeping marker alone)`;
   });
 }
 

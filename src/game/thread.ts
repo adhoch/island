@@ -8,6 +8,7 @@
  * nothing to the save: a crew find is a hidden thing (`found`), the confession a given one (`made`). Nothing here
  * can be failed: a ring that is not ready, or is wrong, returns the save it was given with a line saying why.
  */
+import { CAVE, COAT_PAGE, COAT_QUESTION, cavePage, coatFound, coatGiven, isCaveThing } from './cave';
 import { FOLLOWER_QUESTION, ROCK, SEAL_ANSWER, WHISTLE, WHISTLE_PAGE, answered as sealAnswered, followerPage, hasWhistle, isFollowerThing, tuneHalvesKnown, tuneSentence } from './follower';
 import { pickSpots } from './items';
 import { KEEPER_QUESTION, POST, SLATE, WALK_FINDS, isKeeperThing, keeperPage, linesKnown, noteRead, slateRead } from './keeper';
@@ -44,7 +45,7 @@ export function isCrewFind(id: string) {
 
 /** the things that belong to this thread: shown on the questions page, never among the bag's other things */
 export function isThreadThing(id: string) {
-  return isCrewFind(id) || BELL.gives.includes(id) || isKeeperThing(id) || isFollowerThing(id);
+  return isCrewFind(id) || BELL.gives.includes(id) || isKeeperThing(id) || isFollowerThing(id) || isCaveThing(id);
 }
 
 // ---- the code: who kept which watch, and how many bells each rang
@@ -142,6 +143,7 @@ export function confessionPage(seed: number, difficulty: Difficulty): ThreadPage
 
 /** the page for a thread thing the player has, to be read again from the questions page */
 export function threadPage(save: Pick<SaveData, 'seed' | 'found' | 'made' | 'difficulty'>, id: string): ThreadPage | null {
+  if (isCaveThing(id)) return cavePage(save, id);
   if (isFollowerThing(id)) return followerPage(save, id);
   if (isKeeperThing(id)) return keeperPage(save, id);
   if (BELL.gives.includes(id)) return save.made.includes(id) ? confessionPage(save.seed, save.difficulty) : null;
@@ -264,13 +266,16 @@ interface Question {
   known(save: Told): string[];
   answered(save: Told): boolean;
   answer: string;
+  /** the answer when it depends on the save; `answer` otherwise */
+  answerFor?(save: Told): string;
+  /** until it is answered, it is marked as a question for a later thread to tell */
   untold?: boolean;
 }
 
 /**
  * What is still unexplained. The first is answered by the keeper's log itself, the second by this thread, the third
  * by the keeper's thread (keeper.ts), the fourth by the seal (follower.ts); the last is opened by the bell's answer,
- * the keeper's note or the seal's answer and is for a later thread to tell.
+ * the keeper's note or the seal's answer and is answered by the seal coat (cave.ts).
  */
 export const QUESTIONS: Question[] = [
   {
@@ -312,10 +317,11 @@ export const QUESTIONS: Question[] = [
   {
     id: 'coat',
     title: 'Whose seal coat was it, and where is it now?',
-    appears: (save) => told(save) || noteRead(save) || sealAnswered(save),
-    known: (save) => [...(told(save) ? ['The captain hid it somewhere on this island.', 'He wrote that it must go back.'] : []), ...(noteRead(save) ? [KEEPER_QUESTION.coatFact] : []), ...(sealAnswered(save) ? [FOLLOWER_QUESTION.coatFact] : [])],
-    answered: () => false,
-    answer: '',
+    appears: (save) => told(save) || noteRead(save) || sealAnswered(save) || coatFound(save),
+    known: (save) => [...(told(save) ? ['The captain hid it somewhere on this island.', 'He wrote that it must go back.'] : []), ...(noteRead(save) ? [KEEPER_QUESTION.coatFact] : []), ...(sealAnswered(save) ? [FOLLOWER_QUESTION.coatFact, COAT_QUESTION.caveFact] : [])],
+    answered: coatFound,
+    answer: COAT_QUESTION.answer,
+    answerFor: (save) => (coatGiven(save) ? COAT_QUESTION.answerGiven : COAT_QUESTION.answer),
     untold: true,
   },
 ];
@@ -325,19 +331,20 @@ export function questionsView(save: Told): QuestionView[] {
   const picked = pickSpots(save.seed);
   return QUESTIONS.filter((question) => question.appears(save)).map((question) => {
     const answered = question.answered(save);
-    const ship = question.id === 'ship', keeper = question.id === 'keeper', follower = question.id === 'follower';
+    const ship = question.id === 'ship', keeper = question.id === 'keeper', follower = question.id === 'follower', coat = question.id === 'coat';
     const held = [...SLATE.gives, ...POST.gives].filter((id) => save.made.includes(id));
     return {
       id: question.id,
       title: question.title,
       known: question.known(save),
       answered,
-      answer: answered ? question.answer : null,
-      untold: !!question.untold,
+      answer: answered ? (question.answerFor?.(save) ?? question.answer) : null,
+      untold: !!question.untold && !answered,
       crew: ship ? CREW.map((member) => ({ id: member.id, found: save.found.includes(member.id), name: member.name, job: member.job, fate: member.fate, hint: picked.get(member.id)?.clue ?? '' })) : null,
       walk: keeper ? WALK_FINDS.map((find) => ({ id: find.id, found: save.found.includes(find.id), name: find.name, line: find.walk, hint: picked.get(find.id)?.clue ?? '' })) : null,
       reads: ship && answered ? BELL.gives.map((id) => ({ id, label: CONFESSION.title })) : keeper ? held.map((id) => ({ id, label: SLATE.gives.includes(id) ? "The keeper's tide table" : "The keeper's last note" }))
-        : follower ? [...(hasWhistle(save) ? [{ id: WHISTLE, label: WHISTLE_PAGE.title }] : []), ...ROCK.gives.filter((id) => save.made.includes(id)).map((id) => ({ id, label: SEAL_ANSWER.title }))] : [],
+        : follower ? [...(hasWhistle(save) ? [{ id: WHISTLE, label: WHISTLE_PAGE.title }] : []), ...ROCK.gives.filter((id) => save.made.includes(id)).map((id) => ({ id, label: SEAL_ANSWER.title }))]
+        : coat && answered ? CAVE.gives.map((id) => ({ id, label: COAT_PAGE.title })) : [],
     };
   });
 }

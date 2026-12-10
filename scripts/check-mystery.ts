@@ -1548,7 +1548,7 @@ criterion('S37', (problems) => {
     const INLAND: V2 = [POOL.at[0] + 20, POOL.at[1]];
     if (depth(SEAL.home[0], SEAL.home[1]) < SEAL.floatDepth || depth(SEAL.landing[0], SEAL.landing[1]) > 0 || depth(SHORES[0][0], SHORES[0][1]) > 0.5) problems.push('the test sea is not as described');
     const gap = (state: SealState, at: V2) => Math.hypot(state.x - at[0], state.z - at[1]);
-    let worstDepth = Infinity, longestNear = 0, slowestLanding = 0, shortestStay = Infinity, longestStay = 0, landings = 0, stillChecks = 0, farthestStill = 0, jumps = 0, fastest = 0;
+    let worstDepth = Infinity, longestNear = 0, slowestLanding = 0, shortestStay = Infinity, longestStay = 0, landings = 0, leaves = 0, stillChecks = 0, farthestStill = 0, jumps = 0, fastest = 0;
     const modes = new Set<string>();
     const run = (seed: number, record: boolean) => {
       let state = sealStart(seed);
@@ -1628,6 +1628,7 @@ criterion('S37', (problems) => {
           }
           if (ashoreAt >= 0 && leftAt < 0 && state.mode !== 'ashore') {
             leftAt = t;
+            leaves++;
             shortestStay = Math.min(shortestStay, t - ashoreAt);
             longestStay = Math.max(longestStay, t - ashoreAt);
           }
@@ -1647,12 +1648,37 @@ criterion('S37', (problems) => {
       const first = run(seed, true);
       if (seed <= 5 && run(seed, false) !== first) problems.push(`seed ${seed}: the same inputs gave another state`);
     }
+    // the tune blown again while she is going back to the sea turns her round
+    let turnedBack = 0;
+    for (const leaving of ['walkDown', 'swimOut'] as const) {
+      const beside: V2 = [ROCK.at[0] + 2, ROCK.at[1]], away: V2 = [ROCK.at[0] + 60, ROCK.at[1]];
+      let state = sealStart(1), player = beside, called = true, calledAgain = -1, back = -1;
+      for (let t = 0; t < 240 && back < 0; t += DT) {
+        state = sealStep(state, { player, answered: true, called, depth }, DT);
+        called = false;
+        if (calledAgain < 0) {
+          if (state.mode === 'ashore') player = away;
+          if (state.mode === leaving) {
+            player = beside;
+            called = true;
+            calledAgain = t;
+          }
+        } else if (state.mode === 'ashore') back = t - calledAgain;
+        else if (!LANDING_MODES.includes(state.mode)) break;
+      }
+      if (calledAgain < 0) problems.push(`she was never ${leaving} in the turn-back case`);
+      else if (back < 0 || back > SEAL.landWithin) problems.push(`called while ${leaving}, she is ${state.mode} and not ashore again within ${SEAL.landWithin} s`);
+      else turnedBack++;
+    }
     if (landings !== SEEDS * 2) problems.push(`${landings} landings, not ${SEEDS * 2}`);
+    if (leaves !== landings) problems.push(`she left ${leaves} times after ${landings} landings`);
+    if (!stillChecks) problems.push('no player ever stood still on a shore for 30 s');
     if (shortestStay < 20 || longestStay > 60) problems.push(`she stays ashore ${shortestStay.toFixed(1)} to ${longestStay.toFixed(1)} s`);
     if (longestNear > 2) problems.push(`before the answer she was within ${SEAL.shy} m of the player for ${longestNear.toFixed(2)} s`);
     if (!lagoonReads) problems.push('the lagoon was never looked at');
     for (const mode of Object.keys(SEAL_CLIPS)) if (!modes.has(mode)) problems.push(`she was never ${mode}`);
-    return `${SEEDS} seeds x ${MINUTES} simulated minutes at ${Math.round(1 / DT)} steps a second on a test sea (a headland, a lagoon ${LAGOON.radius * 2} m wide and ${LAGOON.depth} m deep read ${lagoonReads} times, a pool inland that reads as no sea): outside the landing states the shallowest sea under her is ${worstDepth.toFixed(2)} m (needs ${SEAL.floatDepth}), never in the pool; before the answer the longest spell within ${SEAL.shy} m of a player swimming at her is ${longestNear.toFixed(2)} s (limit 2); ${landings} calls: ashore within ${slowestLanding.toFixed(1)} s at most (limit ${SEAL.landWithin}), within 8 m of the rock, staying ${shortestStay.toFixed(1)} to ${longestStay.toFixed(1)} s with the player beside her (needs 20 to 60); ${stillChecks} checks 30 s after a jump to a shore: drawn, ${farthestStill.toFixed(0)} m away at most (limit 150); never drawn 5 s after a jump inland; ${jumps} jumps: her fastest move outside a dive is ${fastest.toFixed(2)} m/s (her speed ${SEAL.swim}); all ${modes.size} modes seen; 5 seeds run twice give the same state`;
+    const again = `called again while walking down or swimming out she turned back ${turnedBack} times of 2; `;
+    return `${again}${SEEDS} seeds x ${MINUTES} simulated minutes at ${Math.round(1 / DT)} steps a second on a test sea (a headland, a lagoon ${LAGOON.radius * 2} m wide and ${LAGOON.depth} m deep read ${lagoonReads} times, a pool inland that reads as no sea): outside the landing states the shallowest sea under her is ${worstDepth.toFixed(2)} m (needs ${SEAL.floatDepth}), never in the pool; before the answer the longest spell within ${SEAL.shy} m of a player swimming at her is ${longestNear.toFixed(2)} s (limit 2); ${landings} calls: ashore within ${slowestLanding.toFixed(1)} s at most (limit ${SEAL.landWithin}), within 8 m of the rock, staying ${shortestStay.toFixed(1)} to ${longestStay.toFixed(1)} s with the player beside her (needs 20 to 60); ${stillChecks} checks 30 s after a jump to a shore: drawn, ${farthestStill.toFixed(0)} m away at most (limit 150); never drawn 5 s after a jump inland; ${jumps} jumps: her fastest move outside a dive is ${fastest.toFixed(2)} m/s (her speed ${SEAL.swim}); all ${modes.size} modes seen; 5 seeds run twice give the same state`;
   });
 
   // ---- S87: the model file

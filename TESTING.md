@@ -237,6 +237,7 @@ pnpm walk:mystery --out <folder> --only raft                   # only the raft, 
 pnpm walk:mystery --out <folder> --only spine                  # only the gates, locks, pages, marks and pulse of the story spine [--difficulty easy|hard]
 pnpm walk:mystery --out <folder> --only thread                 # only the ship's thread: crew finds, questions page, the bell [--difficulty easy|hard]
 pnpm walk:mystery --out <folder> --only keeper                 # only the keeper's thread: walk finds, the slate, the tide post [--difficulty easy|hard]
+pnpm walk:mystery --out <folder> --only follower               # only the follower's thread: the seal, the whistle, the flat rock [--difficulty easy|hard] (about 6 minutes each)
 pnpm walk:mystery --out <folder> --only spots                  # only: stand on every hide spot and landmark
 pnpm walk:mystery --out <folder> --smoke                       # only: does it boot with a story state
 ```
@@ -283,6 +284,22 @@ By hand: read the slate beside the keeper's house (a few steps from the keeper's
 to the beach: a lantern, a walking stick, a pair of boots. Each gives one line of the tide table. At the tide post on
 the west beach press E, and choose the part of the day when the water is lowest (Easy's page says which; on Hard work
 the table out from the rises and falls). A wrong wait costs nothing but the time of day.
+
+For the follower's thread: `whistle` (`rock`, where the flat rock stands; `notes`, whistle notes asked of the sound
+since the page loaded, counted even when muted; `lines`, the halves of the tune the rock's page would show) and
+`seal` (`null` when her model could not be loaded): `drawn`, `mode` (one of `follower.ts`'s `SealMode`), `clip`,
+`landings` (times she has come ashore since the page loaded), `at` (where her model is), `place` (where the rule
+has her), `head` (the height of her head), `sea` (the sea's height at her), `depth` (the sea's depth under her)
+and `ground`. The follower's question is `data-question="follower"`. The rock's page is a lock with
+`data-lock="whistle"` on the page and `data-lock="1"` to `"4"` on its buttons. To see the game without her
+model, refuse the request for `assets/life/seal.glb` (the walk does it with `page.route`).
+
+By hand: finish the ship's thread and the keeper's thread (the captain's confession and the keeper's last note each
+hold half of a tune). Find the bone whistle on one of three beaches (the Find pulse leads to it). On the west beach
+a seal floats about 45 m out; she rises to watch and dives if you swim at her. Press E at the flat rock beside the
+tide post and tap the four holes in the tune's order (Easy's page names them; on Hard work each note out from the
+one before). She swims in and comes up the sand, and her page opens. Walk away and she goes back to the sea; from
+then on she is in the water off whatever shore you stand on. A wrong tune costs nothing.
 
 The walk's motion check plays a scripted walk, sprint, jump and swim in fixed steps (`__island.manual(true)`,
 `__island.act('run', seconds, yaw)`) and compares where the player and the camera end with a recording

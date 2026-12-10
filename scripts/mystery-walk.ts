@@ -65,6 +65,7 @@ interface GameState {
   rests: Record<string, { x: number; y: number; z: number }>;
   reading: boolean; locking: boolean; marks: string[]; marksLit: boolean; markCells: Record<string, string[]>;
   slate: { x: number; y: number; z: number }; tidePost: { x: number; y: number; z: number };
+  whistle: { rock: { x: number; y: number; z: number } };
 }
 const game = () => ev<GameState>('return game.state()');
 const player = () => ev<PlayerState>('return api.player()');
@@ -186,6 +187,14 @@ async function checkSpots(state: GameState) {
     const p = await standBeside(at);
     rows.push({ kind: 'landmark (stood beside)', id, x: at.x, z: at.z, ground: +h.ground.toFixed(2), water: +h.water.toFixed(2), standY: p.pos[1], state: p.state, push: +p.push.toFixed(2) });
     if (p.state !== 'ground' || p.push > 0.3) problems.push(`${id}: state ${p.state}, pushed ${p.push.toFixed(2)} m`);
+  }
+  // the flat rock on the west beach: solid and wide, so the player stands a little farther from its middle
+  {
+    const at = state.whistle.rock;
+    const h = await height(at.x, at.z);
+    const p = await standBeside(at, 1.6);
+    rows.push({ kind: 'landmark (stood beside)', id: 'sealRock', x: at.x, z: at.z, ground: +h.ground.toFixed(2), water: +h.water.toFixed(2), standY: p.pos[1], state: p.state, push: +p.push.toFixed(2) });
+    if (p.state !== 'ground' || p.push > 0.3) problems.push(`sealRock: state ${p.state}, pushed ${p.push.toFixed(2)} m`);
   }
   measurements.spots = rows;
   for (const row of rows) console.log(`  spot ${JSON.stringify(row)}`);
@@ -2635,7 +2644,7 @@ async function checkThread(difficulty: 'easy' | 'hard') {
   state = await threadState();
   const confession = await pageSeen();
   const saved = JSON.parse(await savedText()) as { made: string[]; step: number };
-  if (!state.reading || state.heading !== thread.CONFESSION.heading || confession.title !== thread.CONFESSION.title || confession.text !== thread.CONFESSION.text) s68.push(`the right order ${code} opened "${confession.heading}" / "${confession.title}"`);
+  if (!state.reading || state.heading !== thread.CONFESSION.heading || confession.title !== thread.CONFESSION.title || confession.text !== thread.confessionPage(SEED, difficulty).text) s68.push(`the right order ${code} opened "${confession.heading}" / "${confession.title}"`);
   if (saved.made.filter((id) => id === 'confession').length !== 1 || saved.step !== stepBefore || state.strokes !== strokes + 10) s68.push(`the right order: made ${saved.made}, step ${saved.step}, ${state.strokes - strokes} strokes`);
   strokes = state.strokes;
   await closePage();
@@ -2655,7 +2664,7 @@ async function checkThread(difficulty: 'easy' | 'hard') {
   await page.click('#hunt button.read[data-read="confession"]');
   await wait(300);
   const reread = await pageSeen();
-  if (!(await threadState()).reading || reread.heading !== thread.CONFESSION.heading || reread.text !== thread.CONFESSION.text) s67.push(`Read on the confession opened "${reread.heading}"`);
+  if (!(await threadState()).reading || reread.heading !== thread.CONFESSION.heading || reread.text !== thread.confessionPage(SEED, difficulty).text) s67.push(`Read on the confession opened "${reread.heading}"`);
   await closePage();
 
   // a later ring, by the touch screen's own button: the bell has told all it knows
@@ -3051,7 +3060,7 @@ async function checkKeeper(difficulty: 'easy' | 'hard') {
   state = await keeperState();
   nights[parts[low].id] = await night();
   seen = await pageSeen();
-  if (!sameHour(state.hour, parts[low].wait) || !state.reading || seen.heading !== keeper.KEEPER_NOTE.heading || seen.title !== keeper.KEEPER_NOTE.title || seen.text !== keeper.KEEPER_NOTE.text || !state.bag.includes('keeperNote')) s78.push(`low water: hour ${state.hour}, page "${seen.heading}" / "${seen.title}", note held ${state.bag.includes('keeperNote')}`);
+  if (!sameHour(state.hour, parts[low].wait) || !state.reading || seen.heading !== keeper.KEEPER_NOTE.heading || seen.title !== keeper.KEEPER_NOTE.title || seen.text !== keeper.notePage(SEED, difficulty).text || !state.bag.includes('keeperNote')) s78.push(`low water: hour ${state.hour}, page "${seen.heading}" / "${seen.title}", note held ${state.bag.includes('keeperNote')}`);
   await closePage();
   if (!(nights.night > 0.5) || !(nights.morning < 0.5)) s78.push(`after a wait until night the sky's night is ${nights.night}, after a wait until morning ${nights.morning}`);
   await openBag();
@@ -3062,7 +3071,7 @@ async function checkKeeper(difficulty: 'easy' | 'hard') {
     await wait(300);
   });
   seen = await pageSeen();
-  if (seen.title !== keeper.KEEPER_NOTE.title || seen.text !== keeper.KEEPER_NOTE.text) s78.push(`Read on the note opened "${seen.heading}" / "${seen.title}"`);
+  if (seen.title !== keeper.KEEPER_NOTE.title || seen.text !== keeper.notePage(SEED, difficulty).text) s78.push(`Read on the note opened "${seen.heading}" / "${seen.title}"`);
   await closePage();
   await closeBag();
   // a later E: the box is empty
@@ -3179,6 +3188,429 @@ async function checkKeeper(difficulty: 'easy' | 'hard') {
   else pass('S79', `${tag} the same ${lights.length} light uuids from each load to its end; pipelines before>after: ${compiled.join('; ')}; saves in the shape of dd2cdf8 load unchanged with no keeper thing: ${loadedLines.join(', ')}; a hand-made save with the note alone shows the question answered; no page errors`);
 }
 
+// ---- the follower's thread, first part (S88-S92): the seal, the whistle and the rock, in the running game
+
+interface SealSeen { drawn: boolean; mode: string; clip: string; landings: number; at: { x: number; y: number; z: number }; place: { x: number; z: number }; head: number; sea: number; depth: number; ground: number }
+interface FollowerState extends GameState { heading: string; seal: SealSeen | null; whistle: { rock: { x: number; y: number; z: number }; notes: number; lines: string[] } }
+const followerState = () => ev<FollowerState>('return game.state()');
+
+async function checkFollower(difficulty: 'easy' | 'hard') {
+  const { freshSave } = await import('../src/game/Save');
+  const follower = await import('../src/game/follower');
+  const thread = await import('../src/game/thread');
+  const rules = await import('../src/game/rules');
+  const story = await import('../src/game/story');
+  const { ITEMS, RECIPES, has, pickSpots } = await import('../src/game/items');
+  const { MARKS, MOORINGS } = await import('../src/game/voyage');
+  const { TOUCH_BUTTONS } = await import('../src/player/Touch');
+  type Save = ReturnType<typeof freshSave>;
+  const tag = `(${difficulty})`;
+  const SEED = difficulty === 'easy' ? 7 : 12;
+  const { SEAL } = follower;
+  const s88: string[] = [], s89: string[] = [], s90: string[] = [], s91: string[] = [], s92: string[] = [];
+  const fresh: Save = { ...freshSave(), seed: SEED, difficulty, finder: false };
+  const right = follower.tune(SEED), wrong = [...right].reverse();
+  const SEAL_FILE = '**/assets/life/seal.glb';
+  const followerIds = [follower.WHISTLE, ...follower.ROCK.gives];
+  const sceneLights = () => ev<string[]>('const ids = []; ctx.engine.scene.traverse((o) => { if (o.isLight) ids.push(o.uuid); }); return ids.sort();');
+  const compiled: string[] = [];
+  let lights: string[] = [], pipelinesAtLoad = 0, loadName = '';
+  /** close a page load's account: nothing compiled and no light changed since it was ready */
+  const closeLoad = async () => {
+    if (!loadName) return;
+    await settled();
+    const after = await pipelines();
+    if (after !== pipelinesAtLoad) s92.push(`${loadName}: ${after - pipelinesAtLoad} pipelines compiled`);
+    if ((await sceneLights()).join() !== lights.join()) s92.push(`${loadName}: the light uuids changed`);
+    compiled.push(`${loadName} ${pipelinesAtLoad}>${after}`);
+  };
+  const load = async (name: string, save: unknown) => {
+    await closeLoad();
+    await loadSave(save);
+    loadName = name;
+    lights = await sceneLights();
+    pipelinesAtLoad = await pipelines();
+  };
+  const seal = async () => (await followerState()).seal!;
+  /** watch her until `done`, for at most `seconds` of game time */
+  const until = async (done: (seen: SealSeen) => boolean, seconds: number) => {
+    const from = await gameTime();
+    const modes: string[] = [], clips = new Set<string>();
+    for (;;) {
+      const seen = await seal();
+      if (modes[modes.length - 1] !== seen.mode) modes.push(seen.mode);
+      if (seen.clip) clips.add(seen.clip);
+      const took = (await gameTime()) - from;
+      if (done(seen) || took > seconds) return { seen, took, modes, clips, ok: done(seen) };
+      await wait(100);
+    }
+  };
+  const BEACH = { x: -764, z: 178, yaw: -Math.PI / 2 };
+  const afloat = ['rest', 'rise', 'watch', 'settle', 'swim'];
+  const landing: string[] = follower.LANDING_MODES;
+  const atRock = async () => {
+    const stood = await standBeside((await followerState()).whistle.rock, 1.6);
+    await wait(300);
+    return stood;
+  };
+  const lockSeen = () => page.evaluate(() => ({
+    kind: document.querySelector<HTMLElement>('#hunt .page')?.dataset.lock ?? '',
+    lines: [...document.querySelectorAll('#hunt .page .lines li')].map((line) => line.textContent ?? ''),
+    slots: document.querySelectorAll('#hunt .page .slots span').length,
+    buttons: [...document.querySelectorAll<HTMLButtonElement>('#hunt .page .choices button')].map((button) => ({ hole: Number(button.dataset.lock), off: button.disabled })),
+  }));
+  const tap = async (notes: number[]) => {
+    for (const note of notes) {
+      await page.click(`#hunt .page .choices button[data-lock="${note}"]`);
+      await wait(150);
+    }
+    await wait(350);
+  };
+  /** E at the rock, then the notes */
+  const play = async (notes: number[]) => {
+    await key('KeyE');
+    await wait(200);
+    await tap(notes);
+  };
+  const followerSeen = async () => (await questionsSeen()).find((question) => question.id === 'follower');
+  /** a close look at her, from up the beach or over the water */
+  const closeShot = async (name: string) => {
+    const seen = await seal();
+    const cx = seen.at.x + 4.5, cz = seen.at.z - 2.5;
+    const floor = await ev<number>(`return Math.max(0, ctx.hf.height(${cx}, ${cz}))`);
+    await ev(`ctx.cameraRig.set({ pos: [${cx}, ${floor + 1.2}, ${cz}], target: [${seen.at.x}, ${seen.at.y + 0.5}, ${seen.at.z}] });`);
+    await wait(300);
+    await page.screenshot({ path: `${out}/${name}.png` });
+    await ev("ctx.cameraRig.set('follow');");
+  };
+
+  // ---- S89 (a): the whistle's three spots are sand by the sea, where the player can stand
+  const item = ITEMS.find((entry) => entry.id === follower.WHISTLE)!;
+  await load('a fresh hunt', fresh);
+  let state = await followerState();
+  if (!state.seal) s88.push('there is no seal');
+  const spotLines: string[] = [];
+  for (const spot of item.spots) {
+    const [x, z] = spot.at;
+    const ground = await ev<{ sand: number; shore: number; height: number }>(`return { sand: ctx.hf.sand(${x}, ${z}), shore: ctx.hf.shoreDist(${x}, ${z}), height: ctx.hf.height(${x}, ${z}) }`);
+    const stood = await placeAt(x, z);
+    if (ground.sand < 0.6 || ground.shore > 12 || ground.shore < 0 || stood.state !== 'ground' || stood.push > 0.3) s89.push(`the spot at ${x}, ${z}: sand ${ground.sand.toFixed(2)}, ${ground.shore.toFixed(1)} m from the sea, ${stood.state}, pushed ${stood.push.toFixed(2)} m`);
+    spotLines.push(`${x},${z} sand ${ground.sand.toFixed(2)} ${ground.shore.toFixed(1)} m from the sea`);
+  }
+
+  // ---- S88: before the answer she keeps to her water off the west beach
+  await placeAt(BEACH.x, BEACH.z, BEACH.yaw);
+  const first = await until((seen) => seen.drawn, 30);
+  if (!first.ok) s88.push('not drawn within 30 s of the player reaching the west beach');
+  const watching = await until((seen) => seen.mode === 'watch', 40);
+  await wait(900);
+  let seen = await seal();
+  const origin = seen.sea - seen.at.y, head = seen.head - seen.sea;
+  if (!watching.ok || !(origin > 0) || !(head > 0) || seen.depth < SEAL.floatDepth) s88.push(`upright: ${seen.mode}, origin ${origin.toFixed(2)} m under and head ${head.toFixed(2)} m over the surface, in ${seen.depth.toFixed(2)} m of sea`);
+  const fromPlayer = Math.hypot(seen.place.x - BEACH.x, seen.place.z - BEACH.z);
+  await page.screenshot({ path: `${out}/seal-upright-${difficulty}-far.png` });
+  await closeShot(`seal-upright-${difficulty}`);
+  const minute = await until(() => false, 60 - first.took - watching.took);
+  const clips = new Set([...first.clips, ...watching.clips, ...minute.clips]);
+  if (clips.size < 2) s88.push(`her clip did not change in 60 s (${[...clips]})`);
+  // walking and swimming straight at her: she dives before the player is within 6 m
+  let nearest = Infinity, divedAt = -1;
+  const chaseFrom = await gameTime();
+  while ((await gameTime()) - chaseFrom < 50) {
+    const now = await seal(), here = await player();
+    const gap = Math.hypot(here.pos[0] - now.place.x, here.pos[2] - now.place.z);
+    if (now.mode === 'dive' || now.mode === 'hidden') {
+      divedAt = gap;
+      break;
+    }
+    if (now.drawn) nearest = Math.min(nearest, gap);
+    await ev(`api.act('run', 0.3, ${Math.atan2(now.place.x - here.pos[0], -(now.place.z - here.pos[2]))})`);
+    await wait(110);
+  }
+  if (divedAt < 0 || nearest < 6) s88.push(divedAt < 0 ? 'she did not dive from a player swimming at her for 50 s' : `she let the player within ${nearest.toFixed(1)} m`);
+  const upLine = `drawn ${first.took.toFixed(1)} s after the player reached the west beach, ${fromPlayer.toFixed(0)} m off in ${seen.depth.toFixed(2)} m of sea (needs ${SEAL.floatDepth}); upright her origin is ${origin.toFixed(2)} m under the surface and her head ${head.toFixed(2)} m over it; ${clips.size} clips in 60 s (${[...clips].join(', ')}); a player walking and swimming at her gets no nearer than ${nearest.toFixed(1)} m before she dives (needs 6)`;
+
+  // ---- S89 (b): the whistle lies at its seeded spot; E picks it up and opens its page
+  const spot = pickSpots(SEED).get(follower.WHISTLE)!;
+  state = await followerState();
+  const lying = state.hidden.find((entry) => entry.id === follower.WHISTLE);
+  if (!lying || lying.x !== spot.at[0] || lying.z !== spot.at[1]) s89.push(`the whistle lies at ${lying?.x}, ${lying?.z}, not at its seeded spot ${spot.at}`);
+  await placeAt(spot.at[0] + 0.5, spot.at[1]);
+  let before = await savedText();
+  await key('KeyE');
+  await wait(300);
+  state = await followerState();
+  let shown = await pageSeen();
+  if (!state.found.includes(follower.WHISTLE) || !state.reading || shown.heading !== follower.WHISTLE_PAGE.heading || shown.text !== follower.WHISTLE_PAGE.text || before === (await savedText())) s89.push(`E at the whistle: found ${state.found}, reading ${state.reading}, heading "${shown.heading}"`);
+  await closePage();
+  // (c) the rock with the whistle and no letter
+  const byRock = await atRock();
+  if (byRock.state !== 'ground' || byRock.push > 0.3) s89.push(`beside the rock the player is ${byRock.state}, pushed ${byRock.push.toFixed(2)} m`);
+  if ((await promptText()) !== 'Play the bone whistle') s89.push(`the rock's prompt is "${await promptText()}"`);
+  before = await savedText();
+  let notes = (await followerState()).whistle.notes;
+  await key('KeyE');
+  let lock = await lockSeen();
+  state = await followerState();
+  if (!state.locking || lock.kind !== 'whistle' || lock.buttons.length !== 4 || lock.slots !== 4 || lock.lines.length !== 0) s89.push(`with the whistle and no letter the page is "${lock.kind}" with ${lock.buttons.length} buttons, ${lock.slots} slots, ${lock.lines.length} lines`);
+  await tap(wrong.slice(0, 2));
+  lock = await lockSeen();
+  if (lock.buttons.filter((button) => button.off).length !== 2) s89.push('a hole played is not used up');
+  await tap(wrong.slice(2));
+  let line = await said();
+  state = await followerState();
+  if (line !== follower.needTuneLine([false, false]) || state.locking || state.whistle.notes !== notes + 4 || (await savedText()) !== before) s89.push(`with no letter four notes said "${line}" and sounded ${state.whistle.notes - notes}`);
+  // (d) one letter: its line shows, the other letter is named
+  const withWhistle = rules.collectItem(fresh, follower.WHISTLE).save;
+  const one: Save = { ...withWhistle, made: ['keeperNote'] };
+  await load('the whistle and the note', one);
+  await atRock();
+  before = await savedText();
+  await key('KeyE');
+  lock = await lockSeen();
+  if (lock.lines.join('|') !== follower.whistleLines(one).join('|') || lock.lines.length !== 1) s89.push(`with the note only the page shows "${lock.lines.join(' / ')}"`);
+  await tap(right);
+  line = await said();
+  if (line !== follower.needTuneLine([false, true]) || (await savedText()) !== before) s89.push(`with the note only the right tune said "${line}"`);
+  // (e) both letters: the page's sizes at 640 x 360, then a wrong tune
+  const ready: Save = { ...withWhistle, made: ['confession', 'keeperNote'] };
+  await load('the whistle and both letters', ready);
+  await atRock();
+  before = await savedText();
+  notes = (await followerState()).whistle.notes;
+  await key('KeyE');
+  lock = await lockSeen();
+  if (lock.lines.join('|') !== follower.whistleLines(ready).join('|') || lock.lines.length !== 2) s89.push(`with both letters the page shows "${lock.lines.join(' / ')}"`);
+  let smallest = Infinity;
+  {
+    await page.setViewportSize({ width: 640, height: 360 });
+    await wait(400);
+    const boxes = await page.evaluate(() => {
+      document.querySelector('#hunt .page .choices')?.scrollIntoView({ block: 'center' });
+      return [...document.querySelectorAll('#hunt .page .choices button')].map((node) => {
+        const box = node.getBoundingClientRect();
+        return { left: box.left, top: box.top, right: box.right, bottom: box.bottom };
+      });
+    });
+    const touch = TOUCH_BUTTONS.map((button) => ({ label: button.label, left: 640 - button.right - button.size / 2, right: 640 - button.right + button.size / 2, top: 360 - button.bottom - button.size / 2, bottom: 360 - button.bottom + button.size / 2 }));
+    if (boxes.length !== 4) s89.push(`at 640 x 360 the tune's page has ${boxes.length} buttons`);
+    for (const box of boxes) {
+      smallest = Math.min(smallest, box.right - box.left, box.bottom - box.top);
+      if (box.left < 0 || box.top < 0 || box.right > 640 || box.bottom > 360) s89.push(`at 640 x 360 a hole's button lies outside the screen (${box.left.toFixed(0)}, ${box.top.toFixed(0)} to ${box.right.toFixed(0)}, ${box.bottom.toFixed(0)})`);
+      for (const button of touch) if (box.left < button.right && box.right > button.left && box.top < button.bottom && box.bottom > button.top) s89.push(`at 640 x 360 a hole's button lies under the ${button.label} touch button`);
+    }
+    if (!(smallest >= 44)) s89.push(`at 640 x 360 the smallest hole's button is ${smallest.toFixed(0)} px`);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await wait(300);
+  }
+  await tap(wrong);
+  line = await said();
+  state = await followerState();
+  if (line !== `${follower.WHISTLE_LINES.quiet} ${follower.WHISTLE_LINES.wrong}` || state.whistle.notes !== notes + 4 || (await savedText()) !== before) s89.push(`with both letters a wrong tune said "${line}"`);
+  await wait(2600);
+
+  // ---- S90: the right tune brings her up the sand, and her page opens by itself, once
+  const tuneAt = await gameTime();
+  await play(right);
+  line = await said();
+  let save = JSON.parse(await savedText()) as Save;
+  if (line !== follower.WHISTLE_LINES.comes || save.made.filter((id) => id === 'sealAnswer').length !== 1 || save.made.length !== ready.made.length + 1) s90.push(`the right tune said "${line}", made ${save.made}`);
+  const landed = await until((now) => now.mode === 'ashore', SEAL.landWithin);
+  const landedAfter = (await gameTime()) - tuneAt;
+  await wait(500);
+  state = await followerState();
+  seen = state.seal!;
+  const rock = state.whistle.rock;
+  const fromRock = Math.hypot(seen.at.x - rock.x, seen.at.z - rock.z), overGround = seen.at.y - seen.ground;
+  if (!landed.ok || fromRock > 8 || Math.abs(overGround) > 0.2) s90.push(`${landed.ok ? 'ashore' : `not ashore (${seen.mode})`} ${landedAfter.toFixed(1)} s after the tune, ${fromRock.toFixed(1)} m from the rock, origin ${overGround.toFixed(2)} m from the ground`);
+  shown = await pageSeen();
+  if (!state.reading || shown.heading !== follower.SEAL_ANSWER.heading || shown.text !== follower.SEAL_ANSWER.text) s90.push(`her page did not open by itself (reading ${state.reading}, heading "${shown.heading}")`);
+  await closePage();
+  await wait(400);
+  await page.screenshot({ path: `${out}/seal-ashore-${difficulty}-far.png` });
+  await closeShot(`seal-ashore-${difficulty}`);
+  // it does not open again while she stays; it is on the questions page with a Read button
+  const stayed = await until((now) => now.mode !== 'ashore', 20);
+  state = await followerState();
+  if (stayed.ok) s90.push(`she left ${stayed.took.toFixed(1)} s after landing with the player beside her`);
+  if (state.reading) s90.push('her page opened a second time');
+  await openBag();
+  let question = await followerSeen();
+  if (question?.state !== 'answered' || question.reads.map((read) => read.id).join() !== `${follower.WHISTLE},sealAnswer`) s90.push(`the questions page shows the follower's question ${question?.state} with Read buttons ${question?.reads.map((read) => read.id)}`);
+  await page.click('#hunt .questions button.read[data-read="sealAnswer"]');
+  await wait(300);
+  shown = await pageSeen();
+  if (shown.title !== follower.SEAL_ANSWER.title) s90.push(`Read on the questions page opens "${shown.title}"`);
+  await closePage();
+  await closeBag();
+  // she goes back to the sea when the player walks away
+  await placeAt(rock.x + 45, rock.z, -Math.PI / 2);
+  const left = await until((now) => now.drawn && afloat.includes(now.mode), 40);
+  if (!left.ok || left.seen.depth < SEAL.floatDepth) s90.push(`after the player walked away she is ${left.seen.mode} in ${left.seen.depth.toFixed(2)} m of sea`);
+  // the tune again: she comes again, the save unchanged, no page
+  await atRock();
+  before = await savedText();
+  const againAt = await gameTime();
+  await play(right);
+  const againLine = await said();
+  const again = await until((now) => now.mode === 'ashore', SEAL.landWithin);
+  const againAfter = (await gameTime()) - againAt;
+  await wait(600);
+  state = await followerState();
+  if (!again.ok || againLine !== follower.WHISTLE_LINES.comes || state.reading || (await savedText()) !== before || state.seal!.landings !== 2) s90.push(`the tune again: ${again.ok ? 'ashore' : state.seal!.mode}, said "${againLine}", reading ${state.reading}, landings ${state.seal!.landings}`);
+
+  // ---- S91: she follows: on three other shores she is near in the sea; inland she is not drawn
+  const followLines: string[] = [];
+  for (const shore of item.spots) {
+    const [x, z] = shore.at;
+    await placeAt(x, z);
+    const near = await until((now) => now.drawn && afloat.includes(now.mode) && Math.hypot(now.place.x - x, now.place.z - z) <= 150, 40);
+    const gap = Math.hypot(near.seen.place.x - x, near.seen.place.z - z);
+    if (!near.ok || gap < 4 || near.seen.depth < SEAL.floatDepth) s91.push(`at ${x}, ${z}: ${near.ok ? `${gap.toFixed(0)} m off in ${near.seen.depth.toFixed(2)} m of sea` : `not drawn near in 40 s (${near.seen.mode}, ${gap.toFixed(0)} m)`}`);
+    followLines.push(`${x},${z}: ${gap.toFixed(0)} m off after ${near.took.toFixed(1)} s`);
+  }
+  const inland = (await followerState()).slate;
+  await standBeside(inland);
+  const parked = await until((now) => !now.drawn, 15);
+  await wait(1500);
+  if (!parked.ok || (await seal()).drawn) s91.push(`with the player inland she is still drawn (${parked.seen.mode})`);
+
+  // ---- S92 (a): draw calls at the west beach, her drawn against her parked, the camera held in one place
+  const BEACH_VIEW = `ctx.cameraRig.set({ pos: [-775, 2.5, 178], target: [${SEAL.home[0]}, 0, ${SEAL.home[1]}] });`;
+  const draws = () => ev<number>('let most = 0; for (let i = 0; i < 20; i++) { await new Promise((done) => requestAnimationFrame(done)); most = Math.max(most, ctx.engine.stats().drawCalls); } return most;');
+  const frameTime = () => ev<number>('const times = []; let last = performance.now(); for (let i = 0; i < 120; i++) { await new Promise((done) => requestAnimationFrame(done)); const now = performance.now(); times.push(now - last); last = now; } times.sort((a, b) => a - b); return times[60];');
+  await ev(BEACH_VIEW);
+  await wait(800);
+  const drawsParked = (await seal()).drawn ? -1 : await draws();
+  const frameParked = await frameTime();
+  if ((await seal()).drawn) s92.push('she was drawn while the parked draw calls were counted');
+  await placeAt(BEACH.x, BEACH.z, BEACH.yaw);
+  await until((now) => now.drawn && afloat.includes(now.mode) && Math.hypot(now.place.x - SEAL.home[0], now.place.z - SEAL.home[1]) < 60, 40);
+  await ev(BEACH_VIEW);
+  await wait(800);
+  const drawnNow = (await seal()).drawn;
+  const drawsDrawn = await draws();
+  const frameDrawn = await frameTime();
+  if (!drawnNow || !(await seal()).drawn) s92.push('she was not drawn while the drawn draw calls were counted');
+  await ev("ctx.cameraRig.set('follow');");
+  if (drawsDrawn - drawsParked > 6) s92.push(`drawn she adds ${drawsDrawn - drawsParked} draw calls`);
+  // (b) a new hunt: she is as before the answer
+  await ev('game.newHunt()');
+  await wait(600);
+  state = await followerState();
+  save = JSON.parse(await savedText()) as Save;
+  if (save.made.length || save.found.length || state.seal!.landings !== 0) s92.push(`after a new hunt: made ${save.made}, found ${save.found}, landings ${state.seal!.landings}`);
+  await placeAt(BEACH.x, BEACH.z, BEACH.yaw);
+  const afresh = await until((now) => now.drawn && afloat.includes(now.mode), 30);
+  if (!afresh.ok || Math.hypot(afresh.seen.place.x - SEAL.home[0], afresh.seen.place.z - SEAL.home[1]) > 14) s92.push(`after a new hunt she is ${afresh.seen.mode}, ${Math.hypot(afresh.seen.place.x - SEAL.home[0], afresh.seen.place.z - SEAL.home[1]).toFixed(0)} m from her own water`);
+  const shy = await until((now) => landing.includes(now.mode), 4);
+  if (shy.ok) s92.push('after a new hunt she lands without a tune');
+
+  // (c) her model withheld: the game starts, the tune still gives her answer, and the page opens at the tune
+  await closeLoad();
+  loadName = '';
+  await page.route(SEAL_FILE, (route) => route.abort());
+  await loadSave(ready);
+  loadName = 'her model withheld';
+  lights = await sceneLights();
+  pipelinesAtLoad = await pipelines();
+  state = await followerState();
+  if (state.seal !== null) s92.push('with her file refused there is still a seal');
+  await standBeside(state.slate);
+  await ev(BEACH_VIEW);
+  await wait(800);
+  const drawsWithout = await draws();
+  await ev("ctx.cameraRig.set('follow');");
+  if (drawsParked !== drawsWithout) s92.push(`parked she costs ${drawsParked} draw calls, a load without her ${drawsWithout}`);
+  await atRock();
+  await play(right);
+  state = await followerState();
+  shown = await pageSeen();
+  save = JSON.parse(await savedText()) as Save;
+  if (!save.made.includes('sealAnswer') || !state.reading || shown.heading !== follower.SEAL_ANSWER.heading) s92.push(`without her model the tune gave made ${save.made}, reading ${state.reading}, heading "${shown.heading}"`);
+  await closePage();
+  await page.unroute(SEAL_FILE);
+
+  // (d) saves with no follower thing, at steps 0, 5 and 13, made as the keeper's check makes them: they load and play
+  const context = (old: Save) => {
+    const lockKind = story.STEPS[old.step]?.lock;
+    return { night: 1, facing: story.SIGHT_BEARING, pick: story.DIAL[old.difficulty].answer, code: lockKind ? story.lockAnswer(old.seed, lockKind) : undefined };
+  };
+  const build = (old: Save, id: string): Save => {
+    if (has(old).includes(id)) return old;
+    if (ITEMS.some((entry) => entry.id === id)) return rules.collectItem(old, id).save;
+    const recipe = RECIPES.find((entry) => entry.output === id)!;
+    for (const input of recipe.inputs) old = build(old, input);
+    return rules.combine(old, recipe.inputs[0], recipe.inputs[1]).save;
+  };
+  const oldSaves: Record<number, Save> = { 0: fresh };
+  for (let old = fresh, guard = 0; guard < 100 && !rules.storyDone(old); guard++) {
+    const step = rules.nextStep(old)!;
+    if (step.needs) {
+      old = build(old, step.needs.thing);
+      if (step.needs.how === 'held') old = { ...old, equipped: step.needs.thing };
+      if (step.needs.how === 'berthed') old = rules.bringRaft(old, MOORINGS.find((mooring) => mooring.id === 'skerryMooring')!.id).save;
+    }
+    let outcome = step.kind === 'combine' ? rules.combine(old, 'tornLeft', 'tornRight') : rules.actStep(old, step.id, context(old));
+    if (step.kind === 'marks') {
+      const unseen = MARKS.find((mark) => !old.marks.includes(mark.id))!;
+      outcome = rules.seeMark(old, unseen.id, unseen.kind === 'far' ? { scoped: true, torch: false, night: 0 } : { scoped: false, torch: true, night: 1 });
+    } else if (!outcome.ok && outcome.message === 'needLens') outcome = { ...rules.combine(old, 'ring', 'lens'), ok: false };
+    else if (!outcome.ok && outcome.message === 'needKey') outcome = { ...rules.combine(old, 'keyA', 'keyB'), ok: false };
+    if (outcome.save === old) throw new Error(`the rules are stuck at ${step.id}`);
+    old = outcome.save;
+    if (old.step === 5 || old.step === 13) oldSaves[old.step] = old;
+  }
+  const loadedLines: string[] = [];
+  for (const step of [0, 5, 13]) {
+    const old = oldSaves[step];
+    if (!old) {
+      s92.push(`no save could be made at step ${step}`);
+      continue;
+    }
+    await load(`an old save at step ${step}`, old);
+    state = await followerState();
+    await openBag();
+    const questions = await questionsSeen();
+    await closeBag();
+    const bag = [...has(old)].sort().join();
+    const expected = thread.questionsView(old).map((entry) => `${entry.id}:${entry.answered ? 'answered' : entry.untold ? 'untold' : 'open'}`).join();
+    const seenQuestions = questions.map((entry) => `${entry.id}:${entry.state}`).join();
+    if (state.step !== step || [...state.bag].sort().join() !== bag || state.bag.some((id) => followerIds.includes(id)) || !state.hidden.some((entry) => entry.id === follower.WHISTLE) || !state.seal) s92.push(`an old save at step ${step} loads at step ${state.step} with ${state.bag.length} things (the rules say ${has(old).length}), the whistle hidden ${state.hidden.some((entry) => entry.id === follower.WHISTLE)}`);
+    if (seenQuestions !== expected || questions.some((entry) => entry.id === 'follower')) s92.push(`an old save at step ${step} shows the questions ${seenQuestions} (the rules say ${expected})`);
+    // it plays: E at the rock only looks at it
+    await atRock();
+    await key('KeyE');
+    await wait(300);
+    if ((await said()) !== follower.WHISTLE_LINES.none) s92.push(`an old save at step ${step}: E at the rock said "${await said()}"`);
+    loadedLines.push(`step ${step} (${state.bag.length} things, questions ${seenQuestions})`);
+  }
+  // edge case 8: her answer without the whistle, made by hand: the question shows answered, she follows, nothing breaks
+  await load('a hand-made save', { ...fresh, made: ['sealAnswer'] });
+  await openBag();
+  question = await followerSeen();
+  if (question?.state !== 'answered') s92.push('a hand-made save with her answer and no whistle does not show the question answered');
+  await closeBag();
+  await placeAt(item.spots[0].at[0], item.spots[0].at[1]);
+  const handFollow = await until((now) => now.drawn && afloat.includes(now.mode), 40);
+  if (!handFollow.ok) s92.push('with a hand-made answer she does not follow');
+  await closeLoad();
+  loadName = '';
+  const errors = pageErrors();
+  if (errors.length) s92.push(`page errors: ${errors.join(' | ')}`);
+
+  if (s88.length) for (const problem of s88) fail('S88', `${tag} ${problem}`);
+  else pass('S88', `${tag} seed ${SEED}: ${upLine}; screenshots seal-upright-${difficulty}.png and seal-upright-${difficulty}-far.png`);
+  if (s89.length) for (const problem of s89) fail('S89', `${tag} ${problem}`);
+  else pass('S89', `${tag} the whistle's ${item.spots.length} spots are sand by the sea where the player stands (${spotLines.join('; ')}); it lies at its seeded spot ${spot.at}, E picks it up and opens "${follower.WHISTLE_PAGE.title}"; the player stands beside the rock; E opens the tune's page with 4 slots and 4 buttons, the smallest ${smallest.toFixed(0)} px at 640 x 360 (needs 44), inside the screen and under no touch button; a hole is used once and each tap sounds one note (counted while muted); with no letter, with the note only and with a wrong tune the save is unchanged and a line says why; the page shows 0, 1 and 2 lines, exactly those known`);
+  if (s90.length) for (const problem of s90) fail('S90', `${tag} ${problem}`);
+  else pass('S90', `${tag} with both letters the right tune adds sealAnswer; she is ashore ${landedAfter.toFixed(1)} s later (limit ${SEAL.landWithin}), ${fromRock.toFixed(1)} m from the rock (limit 8), her origin ${overGround.toFixed(2)} m from the ground (limit 0.2); her page opens by itself once, then is on the questions page with a Read button; she stays over 20 s with the player beside her and is back in the sea ${left.took.toFixed(1)} s after the player walks 45 m away; the tune again brings her ashore in ${againAfter.toFixed(1)} s, the save unchanged and no page; screenshots seal-ashore-${difficulty}.png and seal-ashore-${difficulty}-far.png`);
+  if (s91.length) for (const problem of s91) fail('S91', `${tag} ${problem}`);
+  else pass('S91', `${tag} after the answer, on three other shores she is drawn in sea at least ${SEAL.floatDepth} m deep between 4 and 150 m from the player within 40 s (${followLines.join('; ')}); with the player inland by the keeper's slate she is parked after ${parked.took.toFixed(1)} s`);
+  if (s92.length) for (const problem of s92) fail('S92', `${tag} ${problem}`);
+  else pass('S92', `${tag} the same ${lights.length} light uuids from each load to its end; pipelines before>after: ${compiled.join('; ')}; draw calls at the west beach over 20 frames: parked ${drawsParked}, her model withheld ${drawsWithout}, drawn ${drawsDrawn} (adds ${drawsDrawn - drawsParked}, limit 6); median frame time drawn ${frameDrawn.toFixed(1)} ms, parked ${frameParked.toFixed(1)} ms (reported for S93, not gated); with her model withheld the game starts, the tune adds sealAnswer and her page opens at the tune; saves with no follower thing load and play: ${loadedLines.join(', ')}; a hand-made save with her answer alone shows the question answered and she follows; after a new hunt she is back in her own water and lands for no one; no page errors`);
+}
+
 try {
   if (a.get('only', '') === 'raft') {
     await boot('tod=noon');
@@ -3212,6 +3644,10 @@ try {
     // (--difficulty easy or hard walks one of the two)
     await boot('tod=noon');
     for (const difficulty of a.has('difficulty') ? [a.get('difficulty', 'easy') as 'easy' | 'hard'] : (['easy', 'hard'] as const)) await checkKeeper(difficulty);
+  } else if (a.get('only', '') === 'follower') {
+    // (--difficulty easy or hard walks one of the two)
+    await boot('tod=noon');
+    for (const difficulty of a.has('difficulty') ? [a.get('difficulty', 'easy') as 'easy' | 'hard'] : (['easy', 'hard'] as const)) await checkFollower(difficulty);
   } else if (a.get('only', '') === 'spots') {
     // every hide spot and landmark stood on, without playing the story
     await boot('tod=noon');
@@ -3239,6 +3675,8 @@ try {
     await checkThread('hard');
     await checkKeeper('easy');
     await checkKeeper('hard');
+    await checkFollower('easy');
+    await checkFollower('hard');
     if (!pipelineProblems) pass('S12', `same lights before and after; no scenery step compiled a pipeline (before>after: ${pipelineLog.join('; ')})`);
     // S15, second half: a load with the HUD off never shows the compass
     await boot('tod=noon&hud=0');

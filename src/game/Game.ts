@@ -25,7 +25,8 @@ import type { Lighthouse } from '../world/Lighthouse';
 import { ITEMS, MADE, HIDDEN_WEAPONS, has, holdable, kindOf, pickSpots, thing, type ItemDef, type HideSpot, type Thing } from './items';
 import { BELL_CHOICES, bellLines, isCrewFind, isThreadThing, questionsView, ringBell, threadPage, type ThreadPage } from './thread';
 import { POST_CHOICES, TIDE_PARTS, isWalkFind, postLines, readPost, readSlate, tideMark } from './keeper';
-import { HOLES, WHISTLE, blowWhistle, hasWhistle, whistleLines } from './follower';
+import { HOLES, ROCK, SEAL, WHISTLE, WHISTLE_LINES, answered as sealAnswered, blowWhistle, hasWhistle, sealDrawn, sealStart, sealStep, whistleLines, type SealState } from './follower';
+import type { Seal } from './Seal';
 import { buildPlaceholder } from './placeholders';
 import { Journal, type JournalEntry, type LockView, type LogEntry } from './Journal';
 import { Compass } from './Compass';
@@ -84,6 +85,9 @@ export interface GameDeps {
   hudVisible: () => boolean;
   /** the height of the sea surface at the raft (main.ts keeps a wave probe there) */
   sea: (x: number, z: number) => number;
+  /** the seal, or null when her model could not be had; and the height of the sea surface at her (a wave probe of her own) */
+  seal: Seal | null;
+  sealSea: (x: number, z: number) => number;
   /** the village's boats: the raft keeps clear of the moored ones */
   boats: readonly { x: number; z: number; rot: number; moored: boolean }[];
   /** the camera's exposure now: the torch's light and the near marks' paint are held steady against it */
@@ -156,6 +160,15 @@ export class Game {
   private strokes = 0;
   /** whistle notes asked of the sound so far, counted as the bell's strokes are */
   private toots = 0;
+  /** what the seal is doing (follower.ts); not saved: every page load and every new hunt starts her afresh */
+  private sealState: SealState = sealStart(0);
+  /** the right tune was played since she last took a step */
+  private sealCalled = false;
+  /** the tune that gave her answer was played in this page load: her page opens the first time she lands after it */
+  private answerDue = false;
+  /** the depth of the sea for her: none on land, in the pool and the river, or where a deck or a rock stands */
+  private sealDepth = (x: number, z: number) => (this.d.hf.waterLevel(x, z) !== 0 || this.d.colliders.surfaceAt(x, z, 1e9) ? 0 : -this.d.hf.height(x, z));
+  private groundAt = (x: number, z: number) => this.d.hf.height(x, z);
   private fwd = new THREE.Vector3();
   private ringMat: THREE.MeshBasicNodeMaterial;
   private shaftMat: THREE.MeshBasicNodeMaterial;
@@ -193,6 +206,7 @@ export class Game {
     this.save.step = Math.min(this.save.step, STEPS.length);
     // (a save from before the marks and the chest were steps of the story may already be past them)
     this.save = settle(this.save);
+    this.sealState = sealStart(this.save.seed);
     this.landmarks = new Landmarks(d.hf, d.colliders, d.lighthouse);
     this.story.name = 'story';
     this.story.add(this.landmarks.group);
@@ -246,6 +260,7 @@ export class Game {
     this.compass.set(facing, this.save.difficulty === 'hard');
     this.holdBeam(dt);
     const looking = this.look(shown && !this.journal.open);
+    this.follow(dt, shown && !this.journal.open && !looking);
     this.watchMarks(dt);
 
     let near: Pickup | null = null;
@@ -422,6 +437,19 @@ export class Game {
       hour: this.d.tod.hour,
       /** the follower's thread: the flat rock, the whistle notes sounded so far, and the halves of the tune its page would show */
       whistle: { rock: at(this.landmarks.points.get('sealRock')!), notes: this.toots, lines: whistleLines(this.save) },
+      /** the seal (null when her model could not be had): what she is doing, where, and the sea and the ground there */
+      seal: this.d.seal && {
+        drawn: sealDrawn(this.sealState) && this.d.seal.root.visible,
+        mode: this.sealState.mode,
+        clip: this.d.seal.clip,
+        landings: this.sealState.landings,
+        at: at(this.d.seal.root.position),
+        place: { x: this.sealState.x, z: this.sealState.z },
+        head: this.d.seal.headHeight,
+        sea: this.d.sealSea(this.sealState.x, this.sealState.z),
+        depth: this.sealDepth(this.sealState.x, this.sealState.z),
+        ground: this.groundAt(this.sealState.x, this.sealState.z),
+      },
     };
   }
 
@@ -438,6 +466,8 @@ export class Game {
     const { finder, difficulty } = this.save;
     if (this.sailing) this.ashore(this.nearestMooring(this.raft.x, this.raft.z));
     this.save = { ...freshSave(), finder, difficulty };
+    this.sealState = sealStart(this.save.seed);
+    this.sealCalled = this.answerDue = false;
     this.wrongSetting.seconds = 0;
     this.equip(null, false);
     this.hide();
@@ -448,6 +478,32 @@ export class Game {
   /** where the raft is: main.ts keeps a wave probe there */
   get raftPlace() {
     return this.raft;
+  }
+
+  /** where the seal is, drawn or not, for her wave probe */
+  get sealPlace(): { x: number; z: number } {
+    return this.sealState;
+  }
+
+  /**
+   * The seal's frame: her rule takes a step whatever is on screen (photo mode and the spyglass see her as she is),
+   * and her model is drawn where it leaves her. `free`: nothing is open and the game is in front, so a page may open.
+   */
+  private follow(dt: number, free: boolean) {
+    const { seal, player } = this.d;
+    if (!seal) return;
+    const landings = this.sealState.landings;
+    this.sealState = sealStep(this.sealState, { player: [player.pos.x, player.pos.z], answered: sealAnswered(this.save), called: this.sealCalled, depth: this.sealDepth }, dt);
+    this.sealCalled = false;
+    const { x, z } = this.sealState;
+    seal.place(this.sealState, this.d.sealSea(x, z), this.groundAt, player.pos, dt);
+    if (!this.answerDue || this.sealState.landings === landings) return;
+    // she has landed for the first time since the tune that gave her answer: her page opens by itself if the player
+    // is standing by with nothing else open; otherwise it waits on the questions page
+    this.answerDue = false;
+    const near = Math.hypot(player.pos.x - x, player.pos.z - z) <= SEAL.leaveAt;
+    const page = threadPage(this.save, ROCK.gives[0]);
+    if (page && free && near && !this.sailing && player.state === 'ground') this.openThreadPage(page);
   }
 
   private setDifficulty(difficulty: Difficulty) {
@@ -1025,7 +1081,8 @@ export class Game {
   /**
    * Play the bone whistle from the flat rock. Without the whistle the rock is only looked at. With it the rock opens
    * the tune's page: each tap sounds that hole's note, and the fourth tries the tune. The right tune, played by
-   * someone who has read both halves of it, brings the seal; the first time, that gives her answer.
+   * someone who has read both halves of it, brings the seal; the first time, that gives her answer, and her page
+   * opens when she has come up the sand (follow).
    */
   private blow(notes?: number[]) {
     const outcome = blowWhistle(this.save, notes);
@@ -1037,15 +1094,20 @@ export class Game {
       }, (set) => this.blow(set), (hole) => this.toot(hole));
       return;
     }
-    if (!outcome.ok || !outcome.gave.length) {
+    if (!outcome.ok) {
       this.journal.tell(outcome.line);
       return;
     }
-    this.save = outcome.save;
-    this.fanfare();
-    this.changed();
-    const page = threadPage(this.save, outcome.gave[0]);
-    if (page) this.openThreadPage(page);
+    this.sealCalled = true;
+    if (outcome.gave.length) {
+      this.save = outcome.save;
+      this.fanfare();
+      this.changed();
+      // with no seal to come, her page opens at the tune
+      if (!this.d.seal) return this.read(outcome.gave[0]);
+      this.answerDue = true;
+    }
+    this.journal.tell(this.d.seal && this.sealState.mode === 'ashore' ? WHISTLE_LINES.here : outcome.line);
   }
 
   /** one note of the whistle: a clear tone with a breath of the octave above, higher for a higher hole */

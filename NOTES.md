@@ -747,3 +747,66 @@ mode at flyover poses or set cameras, hidden objects, `--dsf`, `--bias`); interl
   uses: nothing new compiles, and moving it is a change of `position.y`.
 * The post's page hides its slot row and "Start again" by CSS (`data-lock="tide"`): one tap decides.
 * Keeper stand-ins (`placeholders.ts`) use only `mat()` triples another stand-in already makes, as the crew's do.
+
+## Follower thread, first part (the seal, the bone whistle, the flat rock)
+
+* **Where it sits in the story.** The follower is the story's ending (`.claude/story-bible.md`), built as three
+  cards. This is the first: the seal is in the sea, the whistle calls her, and she answers. The sea cave with the
+  choice, and the haunting's three settings, are the next two. Until the haunting card she always shows.
+* **Same shape as the two threads before.** `src/game/follower.ts` holds all of it as pure data and rules. One
+  hidden thing of kind `story` (`whistle`, `ITEMS` 24, three spots on three beaches) and one `MADE` thing
+  (`sealAnswer`). No new save key. `scripts/baselines/spots-24.json` records where the first 24 things lie on seeds
+  1 to 200; S85 fails if the file is missing or any of them moves.
+* **The tune** is the whistle's four holes in an order the seed deals (`tune(seed)`). The captain's confession now
+  ends with how it begins and the keeper's last note with how it ends (`confessionPage`, `notePage`: the two
+  constants are the letters' own words, the functions add the sentence), so both earlier threads must be finished.
+  Easy names the holes. Hard gives the three steps between the notes ("3 holes lower"): the captain's one, the
+  keeper's two; exactly one of the 24 orders fits (S83 tries them on 600 seeds).
+* **The rock** (`Landmarks.sealRock`, `ROCK.at`, a `Target` of its own) stands at the waterline beside the tide
+  post. Without the whistle E only looks at it. With it E opens a page (`LockView.kind` `whistle`: four number
+  buttons two by two, four slots); each tap sounds a note (`toot`, counted in `state().whistle.notes` even when
+  muted) and the fourth tries the tune. `blowWhistle` refuses with the same save and a line: a letter missing names
+  the letter, a wrong tune says nothing is lost. The right tune adds `sealAnswer` once; played again it only brings
+  her.
+* **The seal is a rule and a body.** `sealStep(state, input, dt)` in `follower.ts` decides what she does from the
+  player's place, a depth function and her own seeded chances: thirteen modes (`SealMode`), each with a clip
+  (`SEAL_CLIPS`). `src/game/Seal.ts` only draws a state. `Game.follow` steps the rule every frame, paused or not.
+  Before her answer she keeps to her own water off the west beach (`SEAL.home`), rests flat, rises to watch a player
+  within 60 m and dives when one comes within 10 m. Called, she surfaces off the landing, swims in, walks up the
+  sand beside the rock, stays while the player is within 30 m (50 s at most) and goes back. The tune played again
+  while she is on the sand starts her stay again; played while she is going back, it turns her round. After her answer she
+  follows: once a second she looks for the nearest sea at least 2 m deep to the player (`nearestDeep`, rings of 16
+  bearings out to 150 m), swims there if the way is short and deep all along, and otherwise dives and comes up
+  there. With the player inland she is not drawn. She is not saved: a page load or a new hunt starts her afresh.
+* **Her page** opens by itself the first time she lands after the tune that gave her answer, in that page load, if
+  the player is on foot within 30 m with nothing open; otherwise it waits on the questions page. Without her model
+  it opens at the tune.
+* **The questions page** gains "Who answers the whistle, and what do they want?" between the keeper's and the
+  coat's: it appears with the whistle, gains a fact for each half of the tune known, and is answered by
+  `sealAnswer`. The coat's question gains the fact that the coat is hers.
+* **The model** is `public/assets/life/seal.glb` (1.74 MiB): a friend of the author's seal, cut from 53 clips to the
+  twelve she plays with `tools/keep-clips.ts`, then compressed with `tools/optimize-glb.ts --maxtex 1024 --maxaux
+  512`. The original stays outside `public/`. S87 reads the file's JSON chunk: one skinned mesh, 25 joints, the
+  twelve clips by name, KTX2 only.
+
+### Gotchas
+* **She is loaded before the game and primed with the island.** `main.ts` awaits `loadSeal()` beside the hero and
+  adds her to the scene before `prime`; `Seal.primingOver()` is called after the last priming pass, and only then
+  may she be hidden. Hiding is `visible = false` on her root, which keeps her out of every pass. Showing her later
+  compiles nothing (S92). She costs two pipelines at load and three draw calls when drawn.
+* **If her file cannot be had** `loadSeal` warns and returns `null`; `state().seal` is `null`, the rules are the
+  same and her page opens at the tune. The walk checks this with the file's request refused.
+* **Her bounds are a fixed sphere** set on the skinned mesh (`mesh.boundingSphere`), because the bind pose's sphere
+  does not hold her upright pose and three.js would compute it once and keep it.
+* **Her material** is one `MeshStandardNodeMaterial` in `sunLit()`: the sun and the torch only, as the plants are.
+* **Her height** is the sea's at her own place (wave probe 7, set from `game.sealPlace` each frame) less
+  `SEAL_SINK` for the mode, in the model's metres (she is scaled 1.25, to 1.6 m). A reading that is not a finite
+  number counts as 0. On the sand she lies along the slope, measured over 1.2 m under her.
+* **Her head turns** after the mixer has posed her: three bones (`Neck_1_013`, `Neck_2_014`, `Head_015`) share a
+  turn about the world's vertical of at most 0.9 rad. It is done in world space so it does not depend on the bones'
+  own axes.
+* **Her depth function** (`Game.sealDepth`) is the sea only: the pool, the river, dry land and anywhere a deck or a
+  rock's collider stands all read as no sea. S86's test sea has a pool for that reason.
+* **The clips that play once** (`SEAL_ONCE`: surfacing, rising, settling, diving) have their lengths written in
+  `follower.ts`; they are the clips' own lengths in the file (0.83 s and 1.67 s). A new model needs them read again.
+* From the beach she is about 45 m off and small. The spyglass shows her well.

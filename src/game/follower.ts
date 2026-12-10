@@ -119,6 +119,8 @@ export const WHISTLE_LINES = {
   quiet: 'The whistle sings out over the water. Nothing answers.',
   wrong: 'Nothing is lost: read the tune again and try once more.',
   comes: 'The whistle sings out over the water. Something is swimming in.',
+  /** the right tune again while she is on the sand */
+  here: 'The whistle sings out over the water. She is listening.',
 };
 
 /** what a tune played with part of it unknown is told: which letter still holds the rest */
@@ -191,7 +193,7 @@ export const SEAL = {
   leaveAt: 30,
   stayMost: 50,
   /** her own water before she has answered, and where she comes ashore: both off the west beach */
-  home: [-812, 178] as V2,
+  home: [-806, 178] as V2,
   landing: [-768, 178] as V2,
 };
 
@@ -202,16 +204,16 @@ export type SealMode =
 /** the modes in which she is on the beach or in its shallows: the only ones where the sea may be under `floatDepth` */
 export const LANDING_MODES: SealMode[] = ['swimIn', 'walkUp', 'ashore', 'walkDown', 'swimOut'];
 
-/** the clip each mode plays (names as in the model, after `Seal|`) and how long a mode that plays once lasts */
+/** the clip each mode plays (names as in the model, after `Seal|`) and how long (s) a mode that plays its clip once lasts */
 export const SEAL_CLIPS: Record<SealMode, string | null> = {
   hidden: null, surface: 'Swim_F_UP_IP', rest: 'Swim_idle_horisontal', rise: 'Swim_Hor_To_Ver', watch: 'Swim_Idle_Vertical', settle: 'Swim_Ver_To_Hor',
   swim: 'Swim_F_IP', dive: 'Swim_F_Down_IP', swimIn: 'Swim_Slow_F_IP', walkUp: 'Walk_F_IP', ashore: 'Idle_on_land_1', walkDown: 'Walk_F_IP', swimOut: 'Swim_Slow_F_IP',
 };
 export const LAND_IDLES = ['Idle_on_land_1', 'Idle_on_land_2', 'Idle_on_land_3'];
-const ONCE: Partial<Record<SealMode, number>> = { surface: 0.83, rise: 1.67, settle: 1.67, dive: 0.83 };
+export const SEAL_ONCE: Partial<Record<SealMode, number>> = { surface: 0.83, rise: 1.67, settle: 1.67, dive: 0.83 };
 
-/** how far under the sea's surface her origin floats in each water mode (upright, her origin is at her tail) */
-export const SEAL_SINK: Partial<Record<SealMode, number>> = { surface: 0.45, rest: 0.22, rise: 0.6, watch: 1.0, settle: 0.6, swim: 0.3, dive: 0.7, swimIn: 0.22, swimOut: 0.22 };
+/** how far under the sea's surface her origin floats in each water mode, in the model's own metres (upright, her origin is at her tail) */
+export const SEAL_SINK: Partial<Record<SealMode, number>> = { surface: 0.45, rest: 0.32, rise: 0.45, watch: 0.56, settle: 0.45, swim: 0.34, dive: 0.7, swimIn: 0.3, swimOut: 0.3 };
 
 export interface SealState {
   mode: SealMode;
@@ -291,7 +293,7 @@ function wanted(state: SealState, input: SealInput): V2 | null {
   // her own water: a place near home, away from the player
   let best: V2 | null = null, bestAway = SEAL.shy + 8;
   for (let i = 0; i < 6; i++) {
-    const angle = chance(state) * Math.PI * 2, radius = chance(state) * 12;
+    const angle = chance(state) * Math.PI * 2, radius = chance(state) * 8;
     const x = SEAL.home[0] + Math.sin(angle) * radius, z = SEAL.home[1] + Math.cos(angle) * radius;
     const away = apart(x, z, input.player[0], input.player[1]);
     if (input.depth(x, z) >= SEAL.floatDepth + 0.3 && away > bestAway) [best, bestAway] = [[x, z], away];
@@ -346,7 +348,13 @@ export function sealStep(before: SealState, input: SealInput, dt: number): SealS
   const [px, pz] = input.player;
   const playerGap = apart(state.x, state.z, px, pz);
   const landing = LANDING_MODES.includes(state.mode);
-  if (input.called && !state.called && !landing) state.called = true;
+  if (input.called && !landing) state.called = true;
+  // called while she is on the beach: she stays longer, or turns back if she was leaving
+  if (input.called && landing) {
+    if (state.mode === 'ashore') state.time = 0;
+    else if (state.mode === 'walkDown') enter(state, 'walkUp');
+    else if (state.mode === 'swimOut') enter(state, 'swimIn');
+  }
 
   if (state.mode === 'hidden') {
     if (state.time < 1.2) return state;
@@ -381,14 +389,14 @@ export function sealStep(before: SealState, input: SealInput, dt: number): SealS
   if (state.mode === 'dive') {
     const ahead: V2 = [state.x + Math.sin(state.heading) * SEAL.swim * dt, state.z + Math.cos(state.heading) * SEAL.swim * dt];
     if (deep(input, ahead[0], ahead[1])) [state.x, state.z] = ahead;
-    if (state.time >= ONCE.dive!) {
+    if (state.time >= SEAL_ONCE.dive!) {
       enter(state, 'hidden');
       state.think = 1.2 + chance(state) * 2;
     }
     return state;
   }
   if (state.mode === 'surface') {
-    if (state.time >= ONCE.surface!) {
+    if (state.time >= SEAL_ONCE.surface!) {
       const from = state.called ? offLanding(input) : null;
       if (from && apart(state.x, state.z, from[0], from[1]) < 3) enter(state, 'swimIn');
       else if (state.called) enter(state, 'dive');
@@ -401,6 +409,7 @@ export function sealStep(before: SealState, input: SealInput, dt: number): SealS
   }
 
   // where should she be? thought about once a second
+  let newPlace = false;
   if (state.think <= 0) {
     state.think = 1;
     if (input.answered) {
@@ -411,12 +420,16 @@ export function sealStep(before: SealState, input: SealInput, dt: number): SealS
       }
       // she stays where she is while that is still a good place: near enough, and no farther than the best by much
       const best = apart(to[0], to[1], px, pz);
-      if (playerGap > best + 14) state.to = to;
+      if (playerGap > best + 14) {
+        state.to = to;
+        newPlace = true;
+      }
     }
   }
   const wantGap = state.to ? apart(state.x, state.z, state.to[0], state.to[1]) : 0;
   const mustMove = state.to !== null && wantGap > 3;
-  if (mustMove && state.mode !== 'swim') {
+  // the way is looked at before she sets off, and again when she is given a new place while swimming
+  if (mustMove && (state.mode !== 'swim' || newPlace)) {
     if (wantGap > SEAL.hop || !clearWay(input, state.x, state.z, state.to![0], state.to![1])) {
       enter(state, 'dive');
       return state;
@@ -446,7 +459,7 @@ export function sealStep(before: SealState, input: SealInput, dt: number): SealS
     }
     case 'rise': {
       state.heading = turned(state.heading, toward(state.x, state.z, px, pz), SEAL.turn * dt);
-      if (state.time >= ONCE.rise!) {
+      if (state.time >= SEAL_ONCE.rise!) {
         enter(state, 'watch');
         state.spell = 7 + chance(state) * 8;
       }
@@ -458,7 +471,7 @@ export function sealStep(before: SealState, input: SealInput, dt: number): SealS
       break;
     }
     case 'settle': {
-      if (state.time >= ONCE.settle!) {
+      if (state.time >= SEAL_ONCE.settle!) {
         enter(state, 'rest');
         state.spell = 3 + chance(state) * 5;
       }
@@ -470,7 +483,7 @@ export function sealStep(before: SealState, input: SealInput, dt: number): SealS
 
 /** the beach: in through the shallows, up the sand, a rest, and back */
 function sealLanding(state: SealState, input: SealInput, dt: number, playerGap: number): SealState {
-  const out = offLanding(input) ?? SEAL.home;
+  const out = () => offLanding(input) ?? SEAL.home;
   switch (state.mode) {
     case 'swimIn': {
       const arrived = go(state, SEAL.landing, SEAL.swim, dt);
@@ -491,17 +504,19 @@ function sealLanding(state: SealState, input: SealInput, dt: number, playerGap: 
         state.spell = 3.3 + chance(state) * 3;
         state.idle = Math.floor(chance(state) * LAND_IDLES.length);
       }
+      // she turns, slowly, to face whoever called her
+      state.heading = turned(state.heading, toward(state.x, state.z, input.player[0], input.player[1]), SEAL.turn * 0.3 * dt);
       if (playerGap > SEAL.leaveAt || state.time >= SEAL.stayMost) enter(state, 'walkDown');
       break;
     }
     case 'walkDown': {
-      go(state, out, SEAL.walk, dt);
+      go(state, out(), SEAL.walk, dt);
       if (input.depth(state.x, state.z) >= 0.35) enter(state, 'swimOut');
       break;
     }
     case 'swimOut': {
-      const arrived = go(state, out, SEAL.swim, dt);
-      if (arrived || deep(input, state.x, state.z)) {
+      const arrived = go(state, out(), SEAL.swim, dt);
+      if (arrived || input.depth(state.x, state.z) >= SEAL.floatDepth + 0.3) {
         state.called = false;
         state.to = [state.x, state.z];
         enter(state, 'rest');

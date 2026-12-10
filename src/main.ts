@@ -35,11 +35,14 @@ import { Weather } from './sky/Weather';
 import { AudioSystem } from './audio/Audio';
 import { mark, timeline } from './core/timeline';
 import { Game } from './game/Game';
+import { loadSeal } from './game/Seal';
 import { TORCH_LIGHT } from './game/voyage';
 import { adaptiveScale } from './core/adaptive';
 
 /** the wave probe kept at the raft (0 is the player, 1 to 5 the moored boats) */
 const RAFT_PROBE = 6;
+/** the wave probe kept at the seal */
+const SEAL_PROBE = 7;
 
 /** diagnostics: ?skip=terrain,ocean,oceansim,river,village,lighthouse,veg,canopy leaves those systems out */
 const skip = new Set((new URLSearchParams(location.search).get('skip') ?? '').split(','));
@@ -191,6 +194,7 @@ async function boot() {
   const input = new Input(renderer.domElement);
   const player = new Player(hf, colliders);
   const playerLoad = player.load();
+  const sealLoad = loadSeal();
   scene.add(player.root, player.shadows);
   const rig = new CameraRig(camera, {
     // walkable surfaces count only below the camera (a gallery deck overhead is not ground)
@@ -204,6 +208,9 @@ async function boot() {
   const spot = SPOTS.find((s) => s.name === (params.spot ?? 'beach')) ?? SPOTS[0];
   await playerLoad;
   mark('character');
+  // (in the scene before the island is primed, so her pipelines are compiled with it)
+  const seal = await sealLoad;
+  if (seal) scene.add(seal.root);
   player.place(spot.player[0], spot.player[1], spot.yaw, spot.player[2] ?? 1e9);
   rig.snapBehind(spot.yaw);
 
@@ -216,7 +223,7 @@ async function boot() {
 
   engine.setupPost();
   const hud = new Hud(params.hud);
-  const game = new Game({ scene, camera, hf, colliders, player, input, audio, tod, sky, lighthouse, hudVisible: () => hud.visible, sea: (x, z) => ocean.surfaceAt(x, z, RAFT_PROBE), boats: village.boats, exposure: () => grade.exposure.value as number, rig, torchLight });
+  const game = new Game({ scene, camera, hf, colliders, player, input, audio, tod, sky, lighthouse, hudVisible: () => hud.visible, sea: (x, z) => ocean.surfaceAt(x, z, RAFT_PROBE), seal, sealSea: (x, z) => ocean.surfaceAt(x, z, SEAL_PROBE), boats: village.boats, exposure: () => grade.exposure.value as number, rig, torchLight });
   if (!params.test) engine.addUpdater(adaptiveScale(engine));
   ctx.game = game;
   const dbg = new DebugOverlay({
@@ -273,6 +280,7 @@ async function boot() {
     ocean.sim.setProbe(0, player.pos.x, player.pos.z);
     for (const b of village.boats) if (b.probe > 0) ocean.sim.setProbe(b.probe, b.x, b.z);
     ocean.sim.setProbe(RAFT_PROBE, game.raftPlace.x, game.raftPlace.z);
+    ocean.sim.setProbe(SEAL_PROBE, game.sealPlace.x, game.sealPlace.z);
     atmo.camHeight.value = Math.max(1, camera.position.y);
     atmo.time.value = t;
     terrainU.time.value = t;
@@ -480,6 +488,7 @@ async function boot() {
   mark('scene ready');
   assetBar = false;
   await prime('Dressing the palms', 0.75, 0.8, 2);
+  seal?.primingOver();
   rocksReady.then(() => (veg.prime = Math.max(veg.prime, 3)));
   // the driver's threads finish the pipelines while ordinary frames run
   const t0 = performance.now();
